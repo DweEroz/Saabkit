@@ -4,6 +4,7 @@ resolver = "2"
 members = [
     "crates/sk-transport",
     "crates/sk-gmlan",
+    "crates/sk-obd",
     "crates/sk-coding",
     "crates/sk-seckey",
     "crates/sk-session",
@@ -19,6 +20,9 @@ rust-version = "1.85"
 [workspace.dependencies]
 sk-transport = { path = "crates/sk-transport" }
 sk-gmlan = { path = "crates/sk-gmlan" }
+# OBD-II standard (SAE J1979 / ISO 15031-5), lecture seule, au-dessus de
+# l'ISO-TP de sk-transport. Indépendante de sk-gmlan.
+sk-obd = { path = "crates/sk-obd" }
 sk-coding = { path = "crates/sk-coding" }
 # Récupération/calcul seed/key hors ligne, isolé (ne dépend ni de sk-transport
 # ni de sk-gmlan, n'émet rien sur le bus). Voir docs/SECKEY.md.
