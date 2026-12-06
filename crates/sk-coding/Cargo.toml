@@ -1,0 +1,12 @@
+[package]
+name = "sk-coding"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# Manifeste et fichiers de résultats typés d'une sauvegarde (voir la
+# justification dans le Cargo.toml de l'espace de travail).
+serde = { workspace = true }
+serde_json = { workspace = true }

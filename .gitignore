@@ -1,0 +1,20 @@
+/target
+**/*.rs.bk
+*.swp
+.idea/
+.vscode/
+# On ignore les notes/worktrees de session sous .claude/, mais on versionne
+# les définitions d'agents du projet (codeur, relecteur).
+.claude/*
+!.claude/agents/
+
+# Jamais de donnée propriétaire GM/Saab dans le dépôt (voir docs/SECURITY-ACCESS.md).
+# Firmware, dumps, fichiers Tech2/TIS/GDS2 :
+*.bin
+*.hex
+*.frf
+
+# Captures et sauvegardes : local seulement, jamais versionné au début.
+captures/
+backups/
+*.log
