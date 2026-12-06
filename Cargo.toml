@@ -5,6 +5,7 @@ members = [
     "crates/sk-transport",
     "crates/sk-gmlan",
     "crates/sk-coding",
+    "crates/sk-session",
     "crates/sk-cli",
 ]
 
@@ -18,6 +19,7 @@ rust-version = "1.85"
 sk-transport = { path = "crates/sk-transport" }
 sk-gmlan = { path = "crates/sk-gmlan" }
 sk-coding = { path = "crates/sk-coding" }
+sk-session = { path = "crates/sk-session" }
 # Sérialisation du manifeste de sauvegarde (manifest.json) et des fichiers de
 # résultats typés : seule dépendance tierce de sk-coding.
 serde = { version = "1", features = ["derive"] }

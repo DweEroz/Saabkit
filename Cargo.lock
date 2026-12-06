@@ -95,6 +95,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "sk-session"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sk-gmlan",
+ "sk-transport",
+]
+
+[[package]]
 name = "sk-transport"
 version = "0.0.1"
 

@@ -1,0 +1,21 @@
+[package]
+name = "sk-session"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sk-transport.workspace = true
+sk-gmlan.workspace = true
+# serde : rend les résultats typés (ScanReport, ModuleIdentity, DtcReport)
+# sérialisables pour la sortie JSON des binaires CLI/GUI. Déjà une
+# workspace.dependency (utilisée par sk-coding). Pas de serde_json ici : la
+# bibliothèque ne produit aucun texte, elle expose seulement des types Serialize ;
+# la mise en forme JSON appartient aux binaires.
+serde = { workspace = true }
+
+[dev-dependencies]
+# Uniquement pour les tests : vérifie que les résultats typés se sérialisent
+# en JSON (ce que feront les binaires). Déjà une workspace.dependency.
+serde_json = { workspace = true }
