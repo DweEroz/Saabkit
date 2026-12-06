@@ -13,6 +13,9 @@ path = "src/main.rs"
 # Logique métier lecture seule (scan/identify/dtc) et table des calculateurs ;
 # le binaire ne fait que l'analyse d'arguments, l'i18n et l'affichage.
 sk-session.workspace = true
+# OBD-II standard (SAE J1979), lecture seule : la commande `obd` lit régime,
+# vitesse, température, DTC stockés et VIN via sk_obd::ObdClient sur le mock.
+sk-obd.workspace = true
 # Types transport (Bus) + backend simulé (MockLink). Pas de J2534 encore.
 sk-transport.workspace = true
 # Sortie `--json` : sérialise les résultats typés de sk-session (qui dérivent

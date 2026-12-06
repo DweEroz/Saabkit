@@ -391,18 +391,32 @@ const TEST_VIN: &[u8; 17] = b"BK3SIM0000TEST001";
 /// ces identifiants sont une hypothèse de conception, `TODO(verify-on-car)`
 /// (docs/EDC16.md). Écoute aussi le fonctionnel 0x101/0xFE.
 ///
-/// Services simulés :
+/// Services GMLAN simulés :
 /// - `3E` TesterPresent → `7E` (service GMLAN, liste Scapy GPL-2.0, fait seul).
 /// - `1A <DID>` ReadDataByIdentifier : d'abord `7F 1A 78` (réponse en attente,
 ///   NRC 0x78 requestCorrectlyReceived-ResponsePending), puis `5A <DID>` + VIN
 ///   fictif (réponse multi-trames FF/CF). Le DID exact est
 ///   `TODO(verify-on-car)` (docs/EDC16.md).
+///
+/// Services **OBD-II** simulés (SAE J1979 / ISO 15031-5, norme publique), en
+/// plus du GMLAN et sans collision avec les SID ci-dessus (0x01/0x03/0x07/0x09
+/// n'en recoupent aucun) :
+/// - `01 <PID>` current data : PID 0x00 (bitmap des PID supportés), 0x05 (ECT),
+///   0x0C (régime), 0x0D (vitesse), 0x0F (IAT), 0x11 (papillon).
+/// - `03` / `07` DTC stockés / en attente : `43`/`47 <count> …`.
+/// - `09 02` VIN (multi-trames), précédé d'un responsePending.
+///
+/// Que l'EDC16C39 diesel réponde réellement à l'OBD-II et à ces PID est
+/// `TODO(verify-on-car)` (docs/EDC16.md) : la norme fixe le format, pas le
+/// support d'un calculateur donné. Les valeurs ci-dessous sont des exemples
+/// plausibles, pas des mesures réelles.
 fn ecm_diesel() -> SimEcu {
     SimEcu::new(Bus::P, 0x7E0, 0x7E8, |req| {
         if req.is_empty() {
             return Vec::new();
         }
         match req[0] {
+            // ---- GMLAN (inchangé) ----
             // TesterPresent.
             0x3E => vec![vec![0x7E]],
             // ReadDataByIdentifier : identification longue (VIN) via le chemin
@@ -413,6 +427,46 @@ fn ecm_diesel() -> SimEcu {
                 resp.extend_from_slice(TEST_VIN);
                 vec![vec![0x7F, 0x1A, 0x78], resp]
             }
+
+            // ---- OBD-II (SAE J1979 / ISO 15031-5), lecture seule ----
+            // Mode 0x01 ShowCurrentData. Réponse positive : 41 <PID> <données>.
+            0x01 => match req.get(1).copied() {
+                // PID 0x00 : bitmap des PID 0x01–0x20 supportés (SAE J1979).
+                // A=0x08 B=0x1A C=0x80 D=0x00 marque 0x05, 0x0C, 0x0D, 0x0F,
+                // 0x11 comme supportés (bit de poids fort de A = PID 0x01).
+                Some(0x00) => vec![vec![0x41, 0x00, 0x08, 0x1A, 0x80, 0x00]],
+                // PID 0x05 ECT = A − 40 °C : 0x82 = 130 → 90 °C.
+                Some(0x05) => vec![vec![0x41, 0x05, 0x82]],
+                // PID 0x0C régime = ((A·256)+B)/4 : 0x0D48 = 3400 → 850 tr/min.
+                Some(0x0C) => vec![vec![0x41, 0x0C, 0x0D, 0x48]],
+                // PID 0x0D vitesse = A : 0 km/h.
+                Some(0x0D) => vec![vec![0x41, 0x0D, 0x00]],
+                // PID 0x0F IAT = A − 40 °C : 0x3C = 60 → 20 °C.
+                Some(0x0F) => vec![vec![0x41, 0x0F, 0x3C]],
+                // PID 0x11 papillon = A·100/255 % : 0x14 = 20 → ≈ 7,8 %.
+                Some(0x11) => vec![vec![0x41, 0x11, 0x14]],
+                // Autre PID : NRC 0x31 requestOutOfRange (PID non supporté).
+                _ => vec![vec![0x7F, 0x01, 0x31]],
+            },
+            // Mode 0x03 DTC stockés : 1 DTC de test P0401 (0x0401, code factice).
+            // Réponse 43 <count> (<hi> <lo>)* (ISO 15765-4).
+            0x03 => vec![vec![0x43, 0x01, 0x04, 0x01]],
+            // Mode 0x07 DTC en attente : aucun (compteur 0).
+            0x07 => vec![vec![0x47, 0x00]],
+            // Mode 0x09 RequestVehicleInformation.
+            0x09 => match req.get(1).copied() {
+                // PID 0x02 VIN : 49 02 <NODI=01> <VIN>, en multi-trames (FF/CF)
+                // précédé d'un responsePending (7F 09 78), comme le 0x1A GMLAN.
+                // Réutilise le VIN fictif déjà simulé.
+                Some(0x02) => {
+                    let mut resp = vec![0x49, 0x02, 0x01];
+                    resp.extend_from_slice(TEST_VIN);
+                    vec![vec![0x7F, 0x09, 0x78], resp]
+                }
+                // Autre PID d'info : NRC 0x31 requestOutOfRange.
+                _ => vec![vec![0x7F, 0x09, 0x31]],
+            },
+
             // Service inconnu : NRC 0x11 serviceNotSupported.
             sid => vec![vec![0x7F, sid, 0x11]],
         }
@@ -513,6 +567,41 @@ mod tests {
             .log
             .iter()
             .any(|f| f.id == 0x7E0 && f.data.first() == Some(&0x30)));
+    }
+
+    // ---- OBD-II simulé par l'ECM de saab_93() ----
+
+    #[test]
+    fn obd_mode01_current_data_single_frame() {
+        let mut link = MockLink::saab_93();
+        open_both(&mut link);
+        let cfg = IsoTpConfig::normal(Bus::P, 0x7E0, 0x7E8);
+        let mut chan = IsoTpChannel::new(&mut link, cfg);
+        // Mode 0x01 PID 0x0C (régime) → 41 0C 0D 48 (850 tr/min), SF.
+        chan.send(&[0x01, 0x0C]).unwrap();
+        let resp = chan.recv(Duration::from_millis(100)).unwrap();
+        assert_eq!(resp, vec![0x41, 0x0C, 0x0D, 0x48]);
+        // Mode 0x03 DTC stockés → 43 01 04 01 (un P0401 de test).
+        chan.send(&[0x03]).unwrap();
+        let dtc = chan.recv(Duration::from_millis(100)).unwrap();
+        assert_eq!(dtc, vec![0x43, 0x01, 0x04, 0x01]);
+    }
+
+    #[test]
+    fn obd_mode09_vin_response_pending_and_multiframe() {
+        let mut link = MockLink::saab_93();
+        open_both(&mut link);
+        let cfg = IsoTpConfig::normal(Bus::P, 0x7E0, 0x7E8);
+        let mut chan = IsoTpChannel::new(&mut link, cfg);
+        chan.send(&[0x09, 0x02]).unwrap();
+        // 1) responsePending (7F 09 78), SF.
+        let pending = chan.recv(Duration::from_millis(100)).unwrap();
+        assert_eq!(pending, vec![0x7F, 0x09, 0x78]);
+        // 2) VIN réassemblé depuis la réponse multi-trames 49 02 01 <VIN>.
+        let resp = chan.recv(Duration::from_millis(100)).unwrap();
+        let mut expected = vec![0x49, 0x02, 0x01];
+        expected.extend_from_slice(TEST_VIN);
+        assert_eq!(resp, expected);
     }
 
     #[test]

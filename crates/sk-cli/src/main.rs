@@ -31,9 +31,11 @@ mod sink;
 use i18n::Lang;
 use messages::Msg;
 use sink::CliSink;
+use sk_obd::services::pid;
+use sk_obd::{addr, CurrentData, ObdClient, PidValue};
 use sk_session::inventory::{self, ModuleInfo};
 use sk_session::{identify, read_dtcs, scan, DtcReport, ModuleIdentity, ScanReport};
-use sk_transport::MockLink;
+use sk_transport::{Bus, CanLink, IsoTpChannel, MockLink};
 use std::error::Error;
 use std::process::ExitCode;
 
@@ -54,6 +56,8 @@ enum Cmd {
     /// `identify [MODULE]` : un module ciblé, ou tous les présents si `None`.
     Identify(Option<String>),
     Dtc,
+    /// `obd` : lectures OBD-II de l'ECM (régime, vitesse, température, DTC, VIN).
+    Obd,
     Help,
     Version,
 }
@@ -198,6 +202,10 @@ fn parse(args: &[String]) -> Result<Parsed, Msg> {
             too_many(&positionals, 1, "dtc")?;
             Cmd::Dtc
         }
+        Some("obd") => {
+            too_many(&positionals, 1, "obd")?;
+            Cmd::Obd
+        }
         Some(other) => {
             return Err(Msg::UnknownCommand {
                 cmd: other.to_string(),
@@ -253,6 +261,7 @@ fn run(p: Parsed) -> AnyResult<()> {
         Cmd::Scan => run_scan(p.backend, p.json),
         Cmd::Identify(module) => run_identify(p.backend, p.json, module),
         Cmd::Dtc => run_dtc(p.backend, p.json),
+        Cmd::Obd => run_obd(p.backend, p.json),
     }
 }
 
@@ -333,6 +342,117 @@ fn run_dtc(backend: Backend, json: bool) -> AnyResult<()> {
     Ok(())
 }
 
+/// Commande `obd` : lectures OBD-II (SAE J1979, lecture seule) de l'ECM via
+/// `sk_obd::ObdClient` sur le backend simulé. Contrairement à scan/identify/dtc
+/// (qui passent par `sk-session` et ouvrent leurs bus eux-mêmes), on parle ici
+/// directement l'ISO-TP : il faut donc ouvrir le P-bus. Aucun mode à effet
+/// (pas de 0x04), uniquement des lectures.
+fn run_obd(backend: Backend, json: bool) -> AnyResult<()> {
+    let mut link = open_link(backend);
+    link.open(Bus::P)?;
+    let chan = IsoTpChannel::new(&mut link, addr::ecm(Bus::P));
+    let mut client = ObdClient::new(chan);
+
+    let rpm = client.read_current_data(pid::ENGINE_RPM)?;
+    let speed = client.read_current_data(pid::VEHICLE_SPEED)?;
+    let coolant = client.read_current_data(pid::ENGINE_COOLANT_TEMP)?;
+    let stored = client.read_stored_dtcs()?;
+    let vin = client.read_vin()?;
+
+    if json {
+        let dtcs: Vec<serde_json::Value> = stored
+            .dtcs
+            .iter()
+            .map(|d| serde_json::json!({ "code": d.code(), "raw": d.raw_hex() }))
+            .collect();
+        let report = serde_json::json!({
+            "engine_rpm": rpm_of(&rpm),
+            "vehicle_speed_kmh": speed_of(&speed),
+            "coolant_temp_c": coolant_of(&coolant),
+            "stored_dtc_count": stored.reported_count,
+            "stored_dtcs": dtcs,
+            "vin": vin,
+        });
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    println!("{}", Msg::ObdHeader);
+    println!(
+        "{}",
+        Msg::ObdRpm {
+            rpm: rpm_of(&rpm).map_or_else(|| join_hex(&rpm.raw), |v| format!("{v:.0}")),
+        }
+    );
+    println!(
+        "{}",
+        Msg::ObdSpeed {
+            speed: speed_of(&speed).map_or_else(|| join_hex(&speed.raw), |v| v.to_string()),
+        }
+    );
+    println!(
+        "{}",
+        Msg::ObdCoolant {
+            temp: coolant_of(&coolant).map_or_else(|| join_hex(&coolant.raw), |v| v.to_string()),
+        }
+    );
+    if stored.dtcs.is_empty() {
+        println!("{}", Msg::ObdDtcNone);
+    } else {
+        println!(
+            "{}",
+            Msg::ObdDtcHeader {
+                n: stored.dtcs.len()
+            }
+        );
+        for d in &stored.dtcs {
+            println!(
+                "{}",
+                Msg::ObdDtcItem {
+                    code: d.code(),
+                    raw: d.raw_hex(),
+                }
+            );
+        }
+    }
+    println!("{}", Msg::ObdVin { vin });
+    Ok(())
+}
+
+/// Régime (PID 0x0C) décodé, ou `None` si la crate n'a pas reconnu la valeur.
+fn rpm_of(cd: &CurrentData) -> Option<f32> {
+    match cd.value {
+        PidValue::EngineRpm(v) => Some(v),
+        _ => None,
+    }
+}
+
+/// Vitesse (PID 0x0D) décodée en km/h, ou `None`.
+fn speed_of(cd: &CurrentData) -> Option<u8> {
+    match cd.value {
+        PidValue::VehicleSpeedKmh(v) => Some(v),
+        _ => None,
+    }
+}
+
+/// Température du liquide (PID 0x05) décodée en °C, ou `None`.
+fn coolant_of(cd: &CurrentData) -> Option<i16> {
+    match cd.value {
+        PidValue::CoolantTempC(v) => Some(v),
+        _ => None,
+    }
+}
+
+/// Octets bruts en hexadécimal espacé (`1A F8`) : repli d'affichage si un PID
+/// n'a pas été décodé en valeur typée (jeton neutre, hors catalogue).
+fn join_hex(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Trouve un module de l'inventaire par son nom court (ECM, TCM, CIM, UEC,
 /// REC), sans tenir compte de la casse.
 fn find_module(inv: &[ModuleInfo], name: &str) -> Result<ModuleInfo, Msg> {
@@ -359,6 +479,16 @@ mod tests {
         assert_eq!(p.cmd, Cmd::Scan);
         assert!(!p.json);
         assert_eq!(p.backend, Backend::Mock);
+    }
+
+    #[test]
+    fn parses_obd() {
+        let p = parse(&a(&["obd"])).unwrap();
+        assert_eq!(p.cmd, Cmd::Obd);
+        assert!(matches!(
+            parse(&a(&["obd", "extra"])),
+            Err(Msg::TooManyArgs { .. })
+        ));
     }
 
     #[test]

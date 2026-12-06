@@ -27,8 +27,8 @@ catalog! {
     // -------------------------------------------------------------- version / aide
     VersionLine { version: String } => "saabkit {version}", "saabkit {version}";
     Usage =>
-        "saabkit — diagnostic lecture seule de la Saab 9-3 II (phase 2)\n\nUtilisation :\n    saabkit [OPTIONS] <COMMANDE>\n\nCommandes :\n    scan                balaye l'inventaire, indique présent/absent par module\n    identify [MODULE]   lit le VIN des modules présents (ou du MODULE donné)\n    dtc                 lit et décode les défauts des modules présents\n\nOptions globales :\n    --json              sortie structurée JSON (non traduite)\n    --lang fr|en        langue des messages texte (défaut : environnement, sinon en)\n    --backend mock      backend transport (seul « mock » est disponible ; j2534 à venir)\n    -h, --help          cette aide\n    -V, --version       version\n\nModules : ECM, TCM, CIM, UEC, REC",
-        "saabkit — read-only diagnostics for the Saab 9-3 II (phase 2)\n\nUsage:\n    saabkit [OPTIONS] <COMMAND>\n\nCommands:\n    scan                scan the inventory, report present/absent per module\n    identify [MODULE]   read the VIN of present modules (or of the given MODULE)\n    dtc                 read and decode the faults of present modules\n\nGlobal options:\n    --json              structured JSON output (not translated)\n    --lang fr|en        language of text messages (default: environment, else en)\n    --backend mock      transport backend (only \"mock\" available; j2534 to come)\n    -h, --help          this help\n    -V, --version       version\n\nModules: ECM, TCM, CIM, UEC, REC";
+        "saabkit — diagnostic lecture seule de la Saab 9-3 II (phase 2)\n\nUtilisation :\n    saabkit [OPTIONS] <COMMANDE>\n\nCommandes :\n    scan                balaye l'inventaire, indique présent/absent par module\n    identify [MODULE]   lit le VIN des modules présents (ou du MODULE donné)\n    dtc                 lit et décode les défauts des modules présents\n    obd                 lit l'ECM en OBD-II (régime, vitesse, température, DTC, VIN)\n\nOptions globales :\n    --json              sortie structurée JSON (non traduite)\n    --lang fr|en        langue des messages texte (défaut : environnement, sinon en)\n    --backend mock      backend transport (seul « mock » est disponible ; j2534 à venir)\n    -h, --help          cette aide\n    -V, --version       version\n\nModules : ECM, TCM, CIM, UEC, REC",
+        "saabkit — read-only diagnostics for the Saab 9-3 II (phase 2)\n\nUsage:\n    saabkit [OPTIONS] <COMMAND>\n\nCommands:\n    scan                scan the inventory, report present/absent per module\n    identify [MODULE]   read the VIN of present modules (or of the given MODULE)\n    dtc                 read and decode the faults of present modules\n    obd                 read the ECM over OBD-II (rpm, speed, temperature, DTCs, VIN)\n\nGlobal options:\n    --json              structured JSON output (not translated)\n    --lang fr|en        language of text messages (default: environment, else en)\n    --backend mock      transport backend (only \"mock\" available; j2534 to come)\n    -h, --help          this help\n    -V, --version       version\n\nModules: ECM, TCM, CIM, UEC, REC";
 
     // -------------------------------------------------------------- scan
     ScanHeader => "Balayage de l'inventaire (backend simulé)…", "Scanning inventory (simulated backend)…";
@@ -54,6 +54,16 @@ catalog! {
     DtcFailed { m: String, e: String } => "{m} : lecture des défauts impossible ({e})", "{m}: fault read failed ({e})";
     DtcStateActive => "actif", "active";
     DtcStateInactive => "inactif", "inactive";
+
+    // -------------------------------------------------------------- obd
+    ObdHeader => "Lecture OBD-II (backend simulé)…", "Reading OBD-II (simulated backend)…";
+    ObdRpm { rpm: String } => "Régime moteur : {rpm} tr/min", "Engine speed: {rpm} rpm";
+    ObdSpeed { speed: String } => "Vitesse véhicule : {speed} km/h", "Vehicle speed: {speed} km/h";
+    ObdCoolant { temp: String } => "Température liquide : {temp} °C", "Coolant temperature: {temp} °C";
+    ObdDtcHeader { n: usize } => "{n} défaut(s) stocké(s) :", "{n} stored fault(s):";
+    ObdDtcItem { code: String, raw: String } => "  - {code}  [{raw}]", "  - {code}  [{raw}]";
+    ObdDtcNone => "Aucun défaut stocké.", "No stored fault.";
+    ObdVin { vin: String } => "VIN : {vin}", "VIN: {vin}";
 }
 
 #[cfg(test)]

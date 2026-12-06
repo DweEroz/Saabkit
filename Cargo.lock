@@ -80,6 +80,7 @@ name = "sk-cli"
 version = "0.0.1"
 dependencies = [
  "serde_json",
+ "sk-obd",
  "sk-session",
  "sk-transport",
 ]
