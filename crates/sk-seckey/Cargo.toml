@@ -1,0 +1,14 @@
+[package]
+name = "sk-seckey"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# Les paramètres d'algorithme récupérés (GmShiftXorSub) et le résultat de
+# récupération (Recovery) sont persistés : on récupère les constantes une fois,
+# hors ligne, depuis des paires capturées, puis on les range pour les réutiliser
+# — même logique que le manifest.json de sk-coding. serde (derive) est déjà en
+# workspace.dependencies ; aucune autre dépendance tierce n'est nécessaire.
+serde = { workspace = true }

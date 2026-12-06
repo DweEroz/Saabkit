@@ -5,6 +5,7 @@ members = [
     "crates/sk-transport",
     "crates/sk-gmlan",
     "crates/sk-coding",
+    "crates/sk-seckey",
     "crates/sk-session",
     "crates/sk-cli",
 ]
@@ -19,6 +20,9 @@ rust-version = "1.85"
 sk-transport = { path = "crates/sk-transport" }
 sk-gmlan = { path = "crates/sk-gmlan" }
 sk-coding = { path = "crates/sk-coding" }
+# Récupération/calcul seed/key hors ligne, isolé (ne dépend ni de sk-transport
+# ni de sk-gmlan, n'émet rien sur le bus). Voir docs/SECKEY.md.
+sk-seckey = { path = "crates/sk-seckey" }
 sk-session = { path = "crates/sk-session" }
 # Sérialisation du manifeste de sauvegarde (manifest.json) et des fichiers de
 # résultats typés : seule dépendance tierce de sk-coding.
