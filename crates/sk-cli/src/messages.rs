@@ -27,8 +27,8 @@ catalog! {
     // -------------------------------------------------------------- version / aide
     VersionLine { version: String } => "saabkit {version}", "saabkit {version}";
     Usage =>
-        "saabkit — diagnostic lecture seule de la Saab 9-3 II (phase 2)\n\nUtilisation :\n    saabkit [OPTIONS] <COMMANDE>\n\nCommandes :\n    scan                balaye l'inventaire, indique présent/absent par module\n    identify [MODULE]   lit le VIN des modules présents (ou du MODULE donné)\n    dtc                 lit et décode les défauts des modules présents\n    obd                 lit l'ECM en OBD-II (régime, vitesse, température, DTC, VIN)\n\nOptions globales :\n    --json              sortie structurée JSON (non traduite)\n    --lang fr|en        langue des messages texte (défaut : environnement, sinon en)\n    --backend mock      backend transport (seul « mock » est disponible ; j2534 à venir)\n    -h, --help          cette aide\n    -V, --version       version\n\nModules : ECM, TCM, CIM, UEC, REC",
-        "saabkit — read-only diagnostics for the Saab 9-3 II (phase 2)\n\nUsage:\n    saabkit [OPTIONS] <COMMAND>\n\nCommands:\n    scan                scan the inventory, report present/absent per module\n    identify [MODULE]   read the VIN of present modules (or of the given MODULE)\n    dtc                 read and decode the faults of present modules\n    obd                 read the ECM over OBD-II (rpm, speed, temperature, DTCs, VIN)\n\nGlobal options:\n    --json              structured JSON output (not translated)\n    --lang fr|en        language of text messages (default: environment, else en)\n    --backend mock      transport backend (only \"mock\" available; j2534 to come)\n    -h, --help          this help\n    -V, --version       version\n\nModules: ECM, TCM, CIM, UEC, REC";
+        "saabkit — diagnostic de la Saab 9-3 II (lecture seule par défaut)\n\nUtilisation :\n    saabkit [OPTIONS] <COMMANDE>\n\nCommandes de lecture :\n    scan                balaye l'inventaire, indique présent/absent par module\n    identify [MODULE]   lit le VIN des modules présents (ou du MODULE donné)\n    dtc                 lit et décode les défauts des modules présents\n    obd                 lit l'ECM en OBD-II (régime, vitesse, température, DTC, VIN)\n\nCommande d'écriture :\n    clear-dtc [MODULE]  efface les défauts du MODULE (ECM par défaut). ÉCRIT dans\n                        le calculateur : sans --confirm, montre seulement ce qui\n                        serait effacé (aucune écriture). Avec --confirm : sauvegarde\n                        vérifiée, puis effacement sous garde. CIM hors périmètre.\n\nOptions globales :\n    --confirm           autorise réellement l'écriture de clear-dtc (opt-in)\n    --json              sortie structurée JSON (non traduite)\n    --lang fr|en        langue des messages texte (défaut : environnement, sinon en)\n    --backend mock      backend transport (seul « mock » est disponible ; j2534 à venir)\n    -h, --help          cette aide\n    -V, --version       version\n\nModules : ECM, TCM, CIM, UEC, REC",
+        "saabkit — Saab 9-3 II diagnostics (read-only by default)\n\nUsage:\n    saabkit [OPTIONS] <COMMAND>\n\nRead commands:\n    scan                scan the inventory, report present/absent per module\n    identify [MODULE]   read the VIN of present modules (or of the given MODULE)\n    dtc                 read and decode the faults of present modules\n    obd                 read the ECM over OBD-II (rpm, speed, temperature, DTCs, VIN)\n\nWrite command:\n    clear-dtc [MODULE]  clear the faults of MODULE (ECM by default). WRITES to the\n                        ECU: without --confirm it only shows what would be erased\n                        (no write). With --confirm: verified backup, then clear\n                        under guard. CIM is out of scope.\n\nGlobal options:\n    --confirm           actually allow clear-dtc to write (opt-in)\n    --json              structured JSON output (not translated)\n    --lang fr|en        language of text messages (default: environment, else en)\n    --backend mock      transport backend (only \"mock\" available; j2534 to come)\n    -h, --help          this help\n    -V, --version       version\n\nModules: ECM, TCM, CIM, UEC, REC";
 
     // -------------------------------------------------------------- scan
     ScanHeader => "Balayage de l'inventaire (backend simulé)…", "Scanning inventory (simulated backend)…";
@@ -64,6 +64,23 @@ catalog! {
     ObdDtcItem { code: String, raw: String } => "  - {code}  [{raw}]", "  - {code}  [{raw}]";
     ObdDtcNone => "Aucun défaut stocké.", "No stored fault.";
     ObdVin { vin: String } => "VIN : {vin}", "VIN: {vin}";
+
+    // -------------------------------------------------------------- clear-dtc (écriture)
+    ClearWarn { m: String } => "clear-dtc : effacement des défauts de {m} — ÉCRIT dans le calculateur.", "clear-dtc: clearing faults of {m} — WRITES to the ECU.";
+    ClearWouldEraseHeader { m: String, n: usize } => "{m} : {n} défaut(s) seraient effacés :", "{m}: {n} fault(s) would be erased:";
+    ClearErasedFaultsHeader { m: String, n: usize } => "{m} : {n} défaut(s) à effacer :", "{m}: {n} fault(s) to erase:";
+    ClearFaultItem { code: String, raw: String } => "  - {code}  [{raw}]", "  - {code}  [{raw}]";
+    ClearFaultsNone { m: String } => "{m} : aucun défaut à effacer", "{m}: no fault to erase";
+    ClearFaultsUnsupported { m: String, nrc: u8, name: String } => "{m} : lecture des défauts non gérée (NRC 0x{nrc:02X} {name})", "{m}: fault read not supported (NRC 0x{nrc:02X} {name})";
+    ClearFaultsFailed { m: String, e: String } => "{m} : lecture des défauts impossible ({e})", "{m}: fault read failed ({e})";
+    ClearDryRunHint => "Simulation : aucune écriture. Relancez avec --confirm pour effacer.", "Dry run: nothing written. Re-run with --confirm to erase.";
+    ClearBackupReady { id: String } => "Sauvegarde vérifiée : {id}", "Verified backup: {id}";
+    ClearEmitting => "Émission de l'effacement…", "Sending clear request…";
+    ClearDone { m: String } => "{m} : défauts effacés.", "{m}: faults cleared.";
+    ClearNegative { m: String, nrc: u8, name: String } => "{m} : effacement refusé par le calculateur (NRC 0x{nrc:02X} {name}).", "{m}: clear refused by the ECU (NRC 0x{nrc:02X} {name}).";
+    ClearFailed { m: String, e: String } => "{m} : effacement impossible ({e}).", "{m}: clear failed ({e}).";
+    ClearRefused { m: String, e: String } => "{m} : garde refusée, rien n'a été émis ({e}).", "{m}: guard refused, nothing sent ({e}).";
+    ClearWriteError { e: String } => "effacement impossible avant toute émission : {e}", "clear impossible before any emission: {e}";
 }
 
 #[cfg(test)]

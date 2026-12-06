@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+[package]
+name = "sk-write"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# Garde d'écriture (WriteGuard), sauvegarde vérifiée et trait EcuReader : le
+# cœur de la doctrine d'écriture, composé ici pour l'effacement des DTC.
+sk-coding.workspace = true
+# Client GMLAN (lecture seule) : GmlanClient::request émet les octets de la
+# requête d'effacement sans qu'on ajoute aucun constructeur d'écriture à
+# sk-gmlan. On réutilise aussi services::check_response et le typage NRC.
+sk-gmlan.workspace = true
+# Types et logique partagés (ModuleInfo/ModuleId, FaultOutcome, DtcView,
+# DTC_STATUS_ALL) pour relire les DTC et décrire le module ciblé.
+sk-session.workspace = true
+# CanLink / IsoTpChannel / Bus pour ouvrir le canal physique du module.
+sk-transport.workspace = true
+# Sérialisation du ClearReport (sortie JSON des binaires). Déjà une
+# workspace.dependency ; aucune nouvelle dépendance tierce introduite.
+serde = { workspace = true }
+serde_json = { workspace = true }

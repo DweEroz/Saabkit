@@ -16,6 +16,12 @@ sk-session.workspace = true
 # OBD-II standard (SAE J1979), lecture seule : la commande `obd` lit régime,
 # vitesse, température, DTC stockés et VIN via sk_obd::ObdClient sur le mock.
 sk-obd.workspace = true
+# Doctrine d'écriture : la commande `clear-dtc` efface les défauts sous garde
+# (sauvegarde vérifiée + WriteGuard) via sk_write::backup_and_clear.
+sk-write.workspace = true
+# Politique de garde (GuardPolicy) et dossier de sauvegarde par défaut, pour la
+# chaîne sauvegarde → garde → effacement de `clear-dtc`.
+sk-coding.workspace = true
 # Types transport (Bus) + backend simulé (MockLink). Pas de J2534 encore.
 sk-transport.workspace = true
 # Sortie `--json` : sérialise les résultats typés de sk-session (qui dérivent

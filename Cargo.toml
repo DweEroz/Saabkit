@@ -8,6 +8,7 @@ members = [
     "crates/sk-coding",
     "crates/sk-seckey",
     "crates/sk-session",
+    "crates/sk-write",
     "crates/sk-cli",
 ]
 
@@ -28,6 +29,10 @@ sk-coding = { path = "crates/sk-coding" }
 # ni de sk-gmlan, n'émet rien sur le bus). Voir docs/SECKEY.md.
 sk-seckey = { path = "crates/sk-seckey" }
 sk-session = { path = "crates/sk-session" }
+# Doctrine d'écriture (phase 3) : effacement des DTC sous garde. Compose la
+# garde/sauvegarde de sk-coding et émet l'écriture via sk_gmlan::GmlanClient
+# (sk-gmlan reste lecture seule). Voir docs/SECURITY-ACCESS.md.
+sk-write = { path = "crates/sk-write" }
 # Sérialisation du manifeste de sauvegarde (manifest.json) et des fichiers de
 # résultats typés : seule dépendance tierce de sk-coding.
 serde = { version = "1", features = ["derive"] }

@@ -13,6 +13,7 @@ use crate::messages::Msg;
 use sk_session::inventory::ModuleInfo;
 use sk_session::{DtcView, Event, EventSink, FaultOutcome, Presence};
 use sk_transport::Bus;
+use sk_write::{WriteEvent, WriteSink};
 
 /// Étiquette neutre (hors catalogue : noms et hexadécimal sont les mêmes dans
 /// toutes les langues), p. ex. `ECM (P 0x7E0->0x7E8)`.
@@ -128,4 +129,89 @@ fn hex(bytes: &[u8]) -> String {
         .map(|b| format!("{b:02X}"))
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Imprime les défauts d'un module (ceux qui seraient / vont être effacés).
+/// `would` choisit l'en-tête « seraient effacés » (simulation) ou « à effacer »
+/// (confirmé). Réutilisé par la simulation (`clear-dtc` sans `--confirm`) et par
+/// le sink d'écriture.
+pub fn print_faults(tag: &str, outcome: &FaultOutcome, would: bool) {
+    match outcome {
+        FaultOutcome::Dtcs { dtcs, .. } => {
+            if dtcs.is_empty() {
+                println!("{}", t(Msg::ClearFaultsNone { m: tag.to_string() }));
+            } else {
+                let header = if would {
+                    Msg::ClearWouldEraseHeader {
+                        m: tag.to_string(),
+                        n: dtcs.len(),
+                    }
+                } else {
+                    Msg::ClearErasedFaultsHeader {
+                        m: tag.to_string(),
+                        n: dtcs.len(),
+                    }
+                };
+                println!("{}", t(header));
+                for d in dtcs {
+                    let v = DtcView::from(d);
+                    println!(
+                        "{}",
+                        t(Msg::ClearFaultItem {
+                            code: v.code,
+                            raw: v.raw,
+                        })
+                    );
+                }
+            }
+        }
+        FaultOutcome::Negative { nrc, nrc_name } => {
+            println!(
+                "{}",
+                t(Msg::ClearFaultsUnsupported {
+                    m: tag.to_string(),
+                    nrc: *nrc,
+                    name: (*nrc_name).to_string(),
+                })
+            );
+        }
+        FaultOutcome::Failed { error } => {
+            println!(
+                "{}",
+                t(Msg::ClearFaultsFailed {
+                    m: tag.to_string(),
+                    e: error.clone(),
+                })
+            );
+        }
+    }
+}
+
+/// Sink d'écriture : imprime la progression d'un effacement `clear-dtc` (mode
+/// texte confirmé). L'issue finale est imprimée par le binaire depuis le
+/// rapport (voir `print_clear_outcome`), pour décider aussi du message.
+pub struct CliWriteSink {
+    /// Étiquette neutre du module (`ECM (P 0x7E0->0x7E8)`).
+    pub tag: String,
+}
+
+impl WriteSink for CliWriteSink {
+    fn emit(&mut self, ev: WriteEvent<'_>) {
+        match ev {
+            WriteEvent::BackupReady { bundle } => {
+                println!(
+                    "{}",
+                    t(Msg::ClearBackupReady {
+                        id: bundle.to_string()
+                    })
+                );
+            }
+            WriteEvent::FaultsBeforeClear(outcome) => print_faults(&self.tag, outcome, false),
+            // L'annonce interne de l'écriture n'a pas de ligne utilisateur.
+            WriteEvent::WriteAnnounced { .. } => {}
+            WriteEvent::Emitting => println!("{}", t(Msg::ClearEmitting)),
+            // Issue finale imprimée par le binaire depuis le ClearReport.
+            WriteEvent::Finished(_) => {}
+        }
+    }
 }

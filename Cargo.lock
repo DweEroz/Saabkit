@@ -80,9 +80,11 @@ name = "sk-cli"
 version = "0.0.1"
 dependencies = [
  "serde_json",
+ "sk-coding",
  "sk-obd",
  "sk-session",
  "sk-transport",
+ "sk-write",
 ]
 
 [[package]]
@@ -127,6 +129,18 @@ dependencies = [
 [[package]]
 name = "sk-transport"
 version = "0.0.1"
+
+[[package]]
+name = "sk-write"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sk-coding",
+ "sk-gmlan",
+ "sk-session",
+ "sk-transport",
+]
 
 [[package]]
 name = "syn"

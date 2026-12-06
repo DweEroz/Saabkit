@@ -427,6 +427,13 @@ fn ecm_diesel() -> SimEcu {
                 resp.extend_from_slice(TEST_VIN);
                 vec![vec![0x7F, 0x1A, 0x78], resp]
             }
+            // ClearDiagnosticInformation : réponse positive 0x44 (SID + 0x40).
+            // Service GMLAN 0x04 (liste Scapy GPL-2.0, fait seul ; docs/EDC16.md
+            // « GMLAN : A9/A2, 04 clear »). L'effacement des défauts n'exige pas
+            // l'accès sécurité 0x27 (docs/SECURITY-ACCESS.md). Seul l'ajout d'un
+            // chemin d'écriture simulé ; le reste du comportement est inchangé.
+            // TODO(verify-on-car) : forme exacte de la requête/réponse 0x04.
+            0x04 => vec![vec![0x44]],
 
             // ---- OBD-II (SAE J1979 / ISO 15031-5), lecture seule ----
             // Mode 0x01 ShowCurrentData. Réponse positive : 41 <PID> <données>.
@@ -585,6 +592,22 @@ mod tests {
         chan.send(&[0x03]).unwrap();
         let dtc = chan.recv(Duration::from_millis(100)).unwrap();
         assert_eq!(dtc, vec![0x43, 0x01, 0x04, 0x01]);
+    }
+
+    #[test]
+    fn clear_diagnostic_information_positive() {
+        // L'ECM simulé répond 0x44 (réponse positive) à l'effacement 0x04,
+        // sans altérer ses autres services.
+        let mut link = MockLink::saab_93();
+        open_both(&mut link);
+        let cfg = IsoTpConfig::normal(Bus::P, 0x7E0, 0x7E8);
+        let mut chan = IsoTpChannel::new(&mut link, cfg);
+        chan.send(&[0x04]).unwrap();
+        let resp = chan.recv(Duration::from_millis(100)).unwrap();
+        assert_eq!(resp, vec![0x44]);
+        // TesterPresent fonctionne encore : comportement existant intact.
+        chan.send(&[0x3E]).unwrap();
+        assert_eq!(chan.recv(Duration::from_millis(100)).unwrap(), vec![0x7E]);
     }
 
     #[test]

@@ -30,14 +30,19 @@ mod sink;
 
 use i18n::Lang;
 use messages::Msg;
-use sink::CliSink;
+use sink::{CliSink, CliWriteSink};
+use sk_coding::backup::DEFAULT_DIR;
+use sk_coding::guard::GuardPolicy;
 use sk_obd::services::pid;
 use sk_obd::{addr, CurrentData, ObdClient, PidValue};
 use sk_session::inventory::{self, ModuleInfo};
 use sk_session::{identify, read_dtcs, scan, DtcReport, ModuleIdentity, ScanReport};
 use sk_transport::{Bus, CanLink, IsoTpChannel, MockLink};
+use sk_write::{backup_and_clear, ClearStatus};
 use std::error::Error;
+use std::path::Path;
 use std::process::ExitCode;
+use std::time::SystemTime;
 
 type AnyResult<T> = Result<T, Box<dyn Error>>;
 
@@ -58,6 +63,9 @@ enum Cmd {
     Dtc,
     /// `obd` : lectures OBD-II de l'ECM (régime, vitesse, température, DTC, VIN).
     Obd,
+    /// `clear-dtc [MODULE]` : efface les défauts du module (ECM par défaut).
+    /// **Écriture** : effective seulement avec `--confirm`.
+    ClearDtc(Option<String>),
     Help,
     Version,
 }
@@ -66,6 +74,9 @@ enum Cmd {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Parsed {
     json: bool,
+    /// Opt-in explicite d'écriture (`--confirm`), requis par `clear-dtc` pour
+    /// effacer réellement ; sans lui, la commande ne fait que simuler.
+    confirm: bool,
     #[allow(dead_code)] // un seul backend aujourd'hui ; champ prêt pour j2534.
     backend: Backend,
     cmd: Cmd,
@@ -83,7 +94,12 @@ fn main() -> ExitCode {
         }
     };
     match run(parsed) {
-        Ok(()) => ExitCode::SUCCESS,
+        // Le code de sortie vient de la commande : SUCCESS pour les lectures,
+        // non-zéro pour une écriture refusée/échouée (voir `clear_exit_code`).
+        // Le rapport a déjà été imprimé par la commande ; pas de ligne d'erreur.
+        Ok(code) => code,
+        // Erreurs AVANT émission (analyse, backend, hors périmètre, sauvegarde,
+        // garde) : message sur stderr et échec.
         Err(e) => {
             eprintln!("{}", Msg::ErrorPrefix { e: e.to_string() });
             ExitCode::FAILURE
@@ -124,6 +140,7 @@ fn looks_like_option(t: &str) -> bool {
 /// éventuel module.
 fn parse(args: &[String]) -> Result<Parsed, Msg> {
     let mut json = false;
+    let mut confirm = false;
     let mut backend_name: Option<String> = None;
     let mut help = false;
     let mut version = false;
@@ -134,6 +151,7 @@ fn parse(args: &[String]) -> Result<Parsed, Msg> {
         let a = &args[i];
         match a.as_str() {
             "--json" => json = true,
+            "--confirm" => confirm = true,
             "-h" | "--help" => help = true,
             "-V" | "--version" => version = true,
             // Fin des options : tout ce qui suit est positionnel (POSIX).
@@ -173,6 +191,7 @@ fn parse(args: &[String]) -> Result<Parsed, Msg> {
     if help {
         return Ok(Parsed {
             json,
+            confirm,
             backend: Backend::Mock,
             cmd: Cmd::Help,
         });
@@ -180,6 +199,7 @@ fn parse(args: &[String]) -> Result<Parsed, Msg> {
     if version {
         return Ok(Parsed {
             json,
+            confirm,
             backend: Backend::Mock,
             cmd: Cmd::Version,
         });
@@ -206,6 +226,10 @@ fn parse(args: &[String]) -> Result<Parsed, Msg> {
             too_many(&positionals, 1, "obd")?;
             Cmd::Obd
         }
+        Some("clear-dtc") => {
+            too_many(&positionals, 2, "clear-dtc")?;
+            Cmd::ClearDtc(positionals.get(1).cloned())
+        }
         Some(other) => {
             return Err(Msg::UnknownCommand {
                 cmd: other.to_string(),
@@ -213,7 +237,12 @@ fn parse(args: &[String]) -> Result<Parsed, Msg> {
         }
     };
 
-    Ok(Parsed { json, backend, cmd })
+    Ok(Parsed {
+        json,
+        confirm,
+        backend,
+        cmd,
+    })
 }
 
 /// Refuse tout backend autre que `mock` (seul disponible aujourd'hui).
@@ -243,11 +272,11 @@ fn open_link(_backend: Backend) -> MockLink {
     MockLink::saab_93()
 }
 
-fn run(p: Parsed) -> AnyResult<()> {
+fn run(p: Parsed) -> AnyResult<ExitCode> {
     match p.cmd {
         Cmd::Help => {
             println!("{}", Msg::Usage);
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Cmd::Version => {
             println!(
@@ -256,12 +285,18 @@ fn run(p: Parsed) -> AnyResult<()> {
                     version: env!("CARGO_PKG_VERSION").to_string(),
                 }
             );
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
-        Cmd::Scan => run_scan(p.backend, p.json),
-        Cmd::Identify(module) => run_identify(p.backend, p.json, module),
-        Cmd::Dtc => run_dtc(p.backend, p.json),
-        Cmd::Obd => run_obd(p.backend, p.json),
+        // Les lectures réussissent dès qu'elles s'exécutent (l'information EST
+        // le résultat) : SUCCESS, sauf erreur propagée.
+        Cmd::Scan => run_scan(p.backend, p.json).map(|()| ExitCode::SUCCESS),
+        Cmd::Identify(module) => {
+            run_identify(p.backend, p.json, module).map(|()| ExitCode::SUCCESS)
+        }
+        Cmd::Dtc => run_dtc(p.backend, p.json).map(|()| ExitCode::SUCCESS),
+        Cmd::Obd => run_obd(p.backend, p.json).map(|()| ExitCode::SUCCESS),
+        // L'écriture porte son propre code de sortie (l'action a-t-elle eu lieu ?).
+        Cmd::ClearDtc(module) => run_clear_dtc(p.backend, p.json, module, p.confirm),
     }
 }
 
@@ -419,6 +454,135 @@ fn run_obd(backend: Backend, json: bool) -> AnyResult<()> {
     Ok(())
 }
 
+/// Commande `clear-dtc` : efface les défauts d'un module (ECM par défaut).
+///
+/// **Écriture confirmée.** Sans `--confirm`, c'est une **simulation** : on lit
+/// (lecture seule) les défauts qui *seraient* effacés et on s'arrête, sans rien
+/// écrire (code de sortie 0). Avec `--confirm` (l'opt-in explicite), on passe par
+/// `sk_write::backup_and_clear` : sauvegarde vérifiée du module, construction de
+/// la `WriteGuard`, puis effacement `0x04` sous garde. Le CIM est refusé par la
+/// bibliothèque (hors périmètre d'écriture v1).
+/// Code de sortie d'un effacement : le contrat d'une commande d'écriture est
+/// « l'action demandée a-t-elle eu lieu ? ». Succès seulement si confirmé
+/// positif ; refus/NRC → non-zéro (l'action n'a pas eu lieu) ; échec →
+/// code distinct (état du calculateur incertain — le plus important à signaler
+/// en script).
+fn clear_exit_code(status: &ClearStatus) -> ExitCode {
+    match status {
+        ClearStatus::Cleared { .. } => ExitCode::SUCCESS,
+        ClearStatus::Negative { .. } | ClearStatus::Refused { .. } => ExitCode::from(2),
+        ClearStatus::Failed { .. } => ExitCode::from(3),
+    }
+}
+
+fn run_clear_dtc(
+    backend: Backend,
+    json: bool,
+    module: Option<String>,
+    confirm: bool,
+) -> AnyResult<ExitCode> {
+    let mut link = open_link(backend);
+    let inv = inventory::saab_93();
+    // Sans module, on cible l'ECM (calculateur principal, présent sur le mock) :
+    // jamais « tous les modules », une écriture n'est pas un balayage.
+    let target = match module {
+        Some(name) => find_module(&inv, &name)?,
+        None => find_module(&inv, "ECM")?,
+    };
+    let tag = sink::module_tag(&target);
+
+    // Simulation (aucune écriture) : montrer ce qui serait effacé, puis s'arrêter.
+    if !confirm {
+        let report = read_dtcs(&mut link, &target, &mut ());
+        if json {
+            let v = serde_json::json!({
+                "module": target.name,
+                "confirmed": false,
+                "wrote": false,
+                "would_erase": report.outcome,
+            });
+            println!("{}", serde_json::to_string_pretty(&v)?);
+            return Ok(ExitCode::SUCCESS);
+        }
+        println!("{}", Msg::ClearWarn { m: tag.clone() });
+        sink::print_faults(&tag, &report.outcome, true);
+        println!("{}", Msg::ClearDryRunHint);
+        return Ok(ExitCode::SUCCESS);
+    }
+
+    // Confirmé : sauvegarde vérifiée → garde → effacement sous garde.
+    let root = Path::new(DEFAULT_DIR);
+    let now = SystemTime::now();
+    let version = env!("CARGO_PKG_VERSION");
+
+    if json {
+        let report = backup_and_clear(
+            &mut link,
+            &target,
+            root,
+            GuardPolicy::default(),
+            now,
+            version,
+            &mut (),
+        )
+        .map_err(|e| Msg::ClearWriteError { e: e.to_string() })?;
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(clear_exit_code(&report.status));
+    }
+
+    println!("{}", Msg::ClearWarn { m: tag.clone() });
+    let mut write_sink = CliWriteSink { tag: tag.clone() };
+    let report = backup_and_clear(
+        &mut link,
+        &target,
+        root,
+        GuardPolicy::default(),
+        now,
+        version,
+        &mut write_sink,
+    )
+    .map_err(|e| Msg::ClearWriteError { e: e.to_string() })?;
+    print_clear_outcome(&tag, &report.status);
+    Ok(clear_exit_code(&report.status))
+}
+
+/// Imprime l'issue finale d'un effacement depuis le rapport.
+fn print_clear_outcome(tag: &str, status: &ClearStatus) {
+    match status {
+        ClearStatus::Cleared { .. } => {
+            println!("{}", Msg::ClearDone { m: tag.to_string() });
+        }
+        ClearStatus::Negative { nrc, nrc_name, .. } => {
+            println!(
+                "{}",
+                Msg::ClearNegative {
+                    m: tag.to_string(),
+                    nrc: *nrc,
+                    name: (*nrc_name).to_string(),
+                }
+            );
+        }
+        ClearStatus::Failed { error, .. } => {
+            println!(
+                "{}",
+                Msg::ClearFailed {
+                    m: tag.to_string(),
+                    e: error.clone(),
+                }
+            );
+        }
+        ClearStatus::Refused { reason } => {
+            println!(
+                "{}",
+                Msg::ClearRefused {
+                    m: tag.to_string(),
+                    e: reason.clone(),
+                }
+            );
+        }
+    }
+}
+
 /// Régime (PID 0x0C) décodé, ou `None` si la crate n'a pas reconnu la valeur.
 fn rpm_of(cd: &CurrentData) -> Option<f32> {
     match cd.value {
@@ -495,6 +659,31 @@ mod tests {
     fn json_flag_anywhere() {
         assert!(parse(&a(&["--json", "scan"])).unwrap().json);
         assert!(parse(&a(&["scan", "--json"])).unwrap().json);
+    }
+
+    #[test]
+    fn parses_clear_dtc_and_confirm() {
+        // Par défaut : pas d'écriture (confirm absent).
+        let p = parse(&a(&["clear-dtc"])).unwrap();
+        assert_eq!(p.cmd, Cmd::ClearDtc(None));
+        assert!(!p.confirm);
+        // Module ciblé.
+        assert_eq!(
+            parse(&a(&["clear-dtc", "ECM"])).unwrap().cmd,
+            Cmd::ClearDtc(Some("ECM".to_string()))
+        );
+        // --confirm reconnu n'importe où ; opt-in d'écriture.
+        assert!(parse(&a(&["clear-dtc", "--confirm"])).unwrap().confirm);
+        assert!(
+            parse(&a(&["--confirm", "clear-dtc", "ECM"]))
+                .unwrap()
+                .confirm
+        );
+        // Trop d'arguments.
+        assert!(matches!(
+            parse(&a(&["clear-dtc", "ECM", "extra"])),
+            Err(Msg::TooManyArgs { .. })
+        ));
     }
 
     #[test]
