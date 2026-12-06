@@ -1,0 +1,24 @@
+[package]
+name = "sk-secaccess"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+# Émission/réception sur le bus : l'échange 0x27 passe UNIQUEMENT par
+# GmlanClient::request (sk-gmlan reste lecture seule, non modifié).
+sk-gmlan.workspace = true
+# Calcul de clé hors ligne : le client reçoit un &dyn/impl SeedKeyAlgorithm,
+# il est agnostique de l'algorithme (aucune constante réelle ici).
+sk-seckey.workspace = true
+# CanLink apparaît dans l'API publique (SecurityAccess<L: CanLink>) ; le mock
+# (sk_transport::mock) sert aux tests via cette même dépendance.
+sk-transport.workspace = true
+# UnlockOutcome est sérialisable pour les rapports de session/CLI, comme
+# ClearStatus de sk-write : seule dépendance tierce, déjà en workspace.deps.
+serde = { workspace = true }
+
+[dev-dependencies]
+# Vérifie la forme JSON sérialisée d'UnlockOutcome (tests seulement).
+serde_json = { workspace = true }

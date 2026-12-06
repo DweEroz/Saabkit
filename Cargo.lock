@@ -110,6 +110,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sk-secaccess"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sk-gmlan",
+ "sk-seckey",
+ "sk-transport",
+]
+
+[[package]]
 name = "sk-seckey"
 version = "0.0.1"
 dependencies = [
