@@ -10,3 +10,11 @@ name = "saabkit"
 path = "src/main.rs"
 
 [dependencies]
+# Logique métier lecture seule (scan/identify/dtc) et table des calculateurs ;
+# le binaire ne fait que l'analyse d'arguments, l'i18n et l'affichage.
+sk-session.workspace = true
+# Types transport (Bus) + backend simulé (MockLink). Pas de J2534 encore.
+sk-transport.workspace = true
+# Sortie `--json` : sérialise les résultats typés de sk-session (qui dérivent
+# tous serde::Serialize). Seule dépendance tierce du binaire.
+serde_json.workspace = true

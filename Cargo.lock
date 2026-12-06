@@ -78,6 +78,11 @@ dependencies = [
 [[package]]
 name = "sk-cli"
 version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "sk-session",
+ "sk-transport",
+]
 
 [[package]]
 name = "sk-coding"

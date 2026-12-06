@@ -1,6 +1,484 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! saabkit — binaire en ligne de commande. Squelette de la phase 1.
+//! `saabkit` : interface en ligne de commande des opérations de **lecture
+//! seule** de la phase 2 (`scan`, `identify`, `dtc`), au-dessus de
+//! `sk-session`, contre le backend **simulé** (`sk_transport::MockLink`).
+//!
+//! Le binaire n'est qu'analyse d'arguments, i18n (catalogue FR/EN de
+//! `messages.rs`) et affichage ; toute la logique de diagnostic vit dans les
+//! bibliothèques, qui n'impriment rien (voir `sink.rs`). Forme reprise de
+//! `bk-cli` de bimmerkit (AGPL-3.0, dépôt modèle `C:\Users\Max\Bimmerkit`,
+//! `crates/bk-cli/src/main.rs`), avec une analyse d'arguments **faite main**
+//! (zéro dépendance) : trois commandes et quatre options suffisent, inutile de
+//! tirer `clap`.
+//!
+//! # Lecture seule
+//!
+//! Aucune commande d'écriture n'est exposée : `sk-session` n'émet que des
+//! services de lecture (`0x3E`, `0x1A`, `0xA9`). La garde de lecture seule
+//! (équivalent `WriteGuard` de bimmerkit) reste la frontière ; toute écriture
+//! vivra ailleurs, sous garde explicite (CLAUDE.md).
+//!
+//! # Backend
+//!
+//! Seul `mock` existe pour l'instant. `--backend j2534` est refusé proprement :
+//! l'adaptateur J2534 n'est pas encore dans `sk-transport`
+//! (`TODO(verify-on-car)` + câble en main, phase 1d).
 
-fn main() {
-    println!("saabkit (squelette) — phase 1 en cours, rien d'opérationnel.");
+mod i18n;
+mod messages;
+mod sink;
+
+use i18n::Lang;
+use messages::Msg;
+use sink::CliSink;
+use sk_session::inventory::{self, ModuleInfo};
+use sk_session::{identify, read_dtcs, scan, DtcReport, ModuleIdentity, ScanReport};
+use sk_transport::MockLink;
+use std::error::Error;
+use std::process::ExitCode;
+
+type AnyResult<T> = Result<T, Box<dyn Error>>;
+
+/// Backend transport choisi. Seul `Mock` existe ; `--backend j2534` est refusé
+/// à l'analyse (voir [`parse`]). `TODO` : brancher l'adaptateur J2534 quand
+/// `sk-transport` l'exposera (phase 1d, câble en main).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Backend {
+    Mock,
+}
+
+/// La commande demandée, une fois les options globales retirées.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Cmd {
+    Scan,
+    /// `identify [MODULE]` : un module ciblé, ou tous les présents si `None`.
+    Identify(Option<String>),
+    Dtc,
+    Help,
+    Version,
+}
+
+/// Ligne de commande analysée.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Parsed {
+    json: bool,
+    #[allow(dead_code)] // un seul backend aujourd'hui ; champ prêt pour j2534.
+    backend: Backend,
+    cmd: Cmd,
+}
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // La langue est fixée avant tout message (y compris les erreurs d'analyse).
+    i18n::set(i18n::detect(lang_arg_from(&args)));
+    let parsed = match parse(&args) {
+        Ok(p) => p,
+        Err(m) => {
+            eprintln!("{}", Msg::ErrorPrefix { e: m.to_string() });
+            return ExitCode::FAILURE;
+        }
+    };
+    match run(parsed) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{}", Msg::ErrorPrefix { e: e.to_string() });
+            ExitCode::FAILURE
+        }
+    }
+}
+
+/// Lit la valeur de `--lang` dans les arguments bruts, avant toute analyse, de
+/// sorte que même un message d'erreur d'analyse sorte dans la bonne langue.
+/// Une valeur inconnue est ignorée ici (l'environnement, puis l'anglais,
+/// décident).
+fn lang_arg_from(args: &[String]) -> Option<Lang> {
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        // `--` termine les options : plus rien à interpréter au-delà.
+        if a == "--" {
+            break;
+        }
+        if a == "--lang" {
+            return it.next().and_then(|v| Lang::from_tag(v));
+        }
+        if let Some(v) = a.strip_prefix("--lang=") {
+            return Lang::from_tag(v);
+        }
+    }
+    None
+}
+
+/// Vrai si `t` ressemble à une option (`-x`, `--opt`) et non à une valeur. Le
+/// seul `-` (entrée standard par convention) n'en est pas une.
+fn looks_like_option(t: &str) -> bool {
+    t.starts_with('-') && t != "-"
+}
+
+/// Analyse les arguments en [`Parsed`]. Les options globales (`--json`,
+/// `--lang`, `--backend`, `-h/--help`, `-V/--version`) sont reconnues n'importe
+/// où ; le premier argument positionnel est la commande, le suivant son
+/// éventuel module.
+fn parse(args: &[String]) -> Result<Parsed, Msg> {
+    let mut json = false;
+    let mut backend_name: Option<String> = None;
+    let mut help = false;
+    let mut version = false;
+    let mut positionals: Vec<String> = Vec::new();
+
+    let mut i = 0;
+    while i < args.len() {
+        let a = &args[i];
+        match a.as_str() {
+            "--json" => json = true,
+            "-h" | "--help" => help = true,
+            "-V" | "--version" => version = true,
+            // Fin des options : tout ce qui suit est positionnel (POSIX).
+            "--" => {
+                positionals.extend(args[i + 1..].iter().cloned());
+                break;
+            }
+            "--lang" => {
+                // Valeur déjà exploitée par lang_arg_from ; on la consomme. Si
+                // le jeton suivant est une option (p. ex. `--lang --json`), on
+                // refuse plutôt que d'avaler silencieusement un drapeau connu.
+                if i + 1 >= args.len() || looks_like_option(&args[i + 1]) {
+                    return Err(Msg::MissingValue { opt: a.clone() });
+                }
+                i += 1;
+            }
+            "--backend" => {
+                if i + 1 >= args.len() || looks_like_option(&args[i + 1]) {
+                    return Err(Msg::MissingValue { opt: a.clone() });
+                }
+                backend_name = Some(args[i + 1].clone());
+                i += 1;
+            }
+            s if s.starts_with("--lang=") => {}
+            s if s.starts_with("--backend=") => {
+                backend_name = Some(s["--backend=".len()..].to_string());
+            }
+            s if s.starts_with('-') && s != "-" => {
+                return Err(Msg::UnknownOption { opt: s.to_string() });
+            }
+            _ => positionals.push(a.clone()),
+        }
+        i += 1;
+    }
+
+    // L'aide et la version court-circuitent tout le reste.
+    if help {
+        return Ok(Parsed {
+            json,
+            backend: Backend::Mock,
+            cmd: Cmd::Help,
+        });
+    }
+    if version {
+        return Ok(Parsed {
+            json,
+            backend: Backend::Mock,
+            cmd: Cmd::Version,
+        });
+    }
+
+    let backend = resolve_backend(backend_name)?;
+
+    let cmd = match positionals.first().map(String::as_str) {
+        None => return Err(Msg::NoCommand),
+        Some("help") => Cmd::Help,
+        Some("scan") => {
+            too_many(&positionals, 1, "scan")?;
+            Cmd::Scan
+        }
+        Some("identify") => {
+            too_many(&positionals, 2, "identify")?;
+            Cmd::Identify(positionals.get(1).cloned())
+        }
+        Some("dtc") => {
+            too_many(&positionals, 1, "dtc")?;
+            Cmd::Dtc
+        }
+        Some(other) => {
+            return Err(Msg::UnknownCommand {
+                cmd: other.to_string(),
+            })
+        }
+    };
+
+    Ok(Parsed { json, backend, cmd })
+}
+
+/// Refuse tout backend autre que `mock` (seul disponible aujourd'hui).
+fn resolve_backend(name: Option<String>) -> Result<Backend, Msg> {
+    match name.as_deref() {
+        None | Some("mock") => Ok(Backend::Mock),
+        Some(other) => Err(Msg::BackendUnavailable {
+            name: other.to_string(),
+        }),
+    }
+}
+
+/// Erreur si `positionals` dépasse `max` éléments (commande + arguments).
+fn too_many(positionals: &[String], max: usize, cmd: &str) -> Result<(), Msg> {
+    if positionals.len() > max {
+        Err(Msg::TooManyArgs {
+            cmd: cmd.to_string(),
+        })
+    } else {
+        Ok(())
+    }
+}
+
+/// Ouvre le backend simulé de la 9-3 II. `TODO` : choisir selon `backend`
+/// quand J2534 existera (`Backend::Mock` est le seul cas aujourd'hui).
+fn open_link(_backend: Backend) -> MockLink {
+    MockLink::saab_93()
+}
+
+fn run(p: Parsed) -> AnyResult<()> {
+    match p.cmd {
+        Cmd::Help => {
+            println!("{}", Msg::Usage);
+            Ok(())
+        }
+        Cmd::Version => {
+            println!(
+                "{}",
+                Msg::VersionLine {
+                    version: env!("CARGO_PKG_VERSION").to_string(),
+                }
+            );
+            Ok(())
+        }
+        Cmd::Scan => run_scan(p.backend, p.json),
+        Cmd::Identify(module) => run_identify(p.backend, p.json, module),
+        Cmd::Dtc => run_dtc(p.backend, p.json),
+    }
+}
+
+fn run_scan(backend: Backend, json: bool) -> AnyResult<()> {
+    let mut link = open_link(backend);
+    let inv = inventory::saab_93();
+    if json {
+        let report = scan(&mut link, &inv, &mut ());
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    println!("{}", Msg::ScanHeader);
+    let report = scan(&mut link, &inv, &mut CliSink);
+    print_scan_summary(&report, inv.len());
+    Ok(())
+}
+
+fn print_scan_summary(report: &ScanReport, total: usize) {
+    let present = report.present().count();
+    if present == 0 {
+        println!("{}", Msg::ScanNonePresent);
+    }
+    println!("{}", Msg::ScanSummary { present, total });
+}
+
+fn run_identify(backend: Backend, json: bool, module: Option<String>) -> AnyResult<()> {
+    let mut link = open_link(backend);
+    let inv = inventory::saab_93();
+    let targets = match module {
+        Some(name) => vec![find_module(&inv, &name)?],
+        // Sans argument : les modules présents d'un balayage (silencieux).
+        None => scan(&mut link, &inv, &mut ())
+            .present()
+            .cloned()
+            .collect::<Vec<_>>(),
+    };
+
+    if json {
+        let ids: Vec<ModuleIdentity> = targets
+            .iter()
+            .map(|m| identify(&mut link, m, &mut ()))
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&ids)?);
+        return Ok(());
+    }
+
+    println!("{}", Msg::IdentifyHeader);
+    if targets.is_empty() {
+        println!("{}", Msg::ScanNonePresent);
+    }
+    for m in &targets {
+        identify(&mut link, m, &mut CliSink);
+    }
+    Ok(())
+}
+
+fn run_dtc(backend: Backend, json: bool) -> AnyResult<()> {
+    let mut link = open_link(backend);
+    let inv = inventory::saab_93();
+    let present: Vec<ModuleInfo> = scan(&mut link, &inv, &mut ()).present().cloned().collect();
+
+    if json {
+        let reports: Vec<DtcReport> = present
+            .iter()
+            .map(|m| read_dtcs(&mut link, m, &mut ()))
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&reports)?);
+        return Ok(());
+    }
+
+    println!("{}", Msg::DtcHeader);
+    if present.is_empty() {
+        println!("{}", Msg::ScanNonePresent);
+    }
+    for m in &present {
+        read_dtcs(&mut link, m, &mut CliSink);
+    }
+    Ok(())
+}
+
+/// Trouve un module de l'inventaire par son nom court (ECM, TCM, CIM, UEC,
+/// REC), sans tenir compte de la casse.
+fn find_module(inv: &[ModuleInfo], name: &str) -> Result<ModuleInfo, Msg> {
+    inv.iter()
+        .find(|m| m.name.eq_ignore_ascii_case(name))
+        .cloned()
+        .ok_or_else(|| Msg::UnknownModule {
+            name: name.to_string(),
+            known: inv.iter().map(|m| m.name).collect::<Vec<_>>().join(", "),
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn a(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn parses_scan() {
+        let p = parse(&a(&["scan"])).unwrap();
+        assert_eq!(p.cmd, Cmd::Scan);
+        assert!(!p.json);
+        assert_eq!(p.backend, Backend::Mock);
+    }
+
+    #[test]
+    fn json_flag_anywhere() {
+        assert!(parse(&a(&["--json", "scan"])).unwrap().json);
+        assert!(parse(&a(&["scan", "--json"])).unwrap().json);
+    }
+
+    #[test]
+    fn identify_with_and_without_module() {
+        assert_eq!(
+            parse(&a(&["identify", "ECM"])).unwrap().cmd,
+            Cmd::Identify(Some("ECM".to_string()))
+        );
+        assert_eq!(parse(&a(&["identify"])).unwrap().cmd, Cmd::Identify(None));
+    }
+
+    #[test]
+    fn lang_and_backend_values_are_consumed_not_positional() {
+        // --lang fr et --backend mock ne doivent pas être pris pour la commande.
+        let p = parse(&a(&["--lang", "fr", "--backend", "mock", "dtc"])).unwrap();
+        assert_eq!(p.cmd, Cmd::Dtc);
+    }
+
+    #[test]
+    fn double_dash_ends_options() {
+        // Tout ce qui suit `--` est positionnel.
+        assert_eq!(parse(&a(&["--", "scan"])).unwrap().cmd, Cmd::Scan);
+        assert_eq!(
+            parse(&a(&["identify", "--", "ECM"])).unwrap().cmd,
+            Cmd::Identify(Some("ECM".to_string()))
+        );
+        // Un drapeau placé avant `--` reste un drapeau ; après, il est littéral.
+        let p = parse(&a(&["--json", "--", "scan"])).unwrap();
+        assert!(p.json);
+        assert_eq!(p.cmd, Cmd::Scan);
+        assert!(matches!(
+            parse(&a(&["--", "--json"])),
+            Err(Msg::UnknownCommand { .. })
+        ));
+    }
+
+    #[test]
+    fn option_valued_flag_does_not_swallow_next_option() {
+        // `--lang --json` ne doit pas avaler `--json` : valeur manquante.
+        assert!(matches!(
+            parse(&a(&["--lang", "--json", "scan"])),
+            Err(Msg::MissingValue { .. })
+        ));
+        assert!(matches!(
+            parse(&a(&["--backend", "--json", "scan"])),
+            Err(Msg::MissingValue { .. })
+        ));
+    }
+
+    #[test]
+    fn help_and_version_short_circuit() {
+        assert_eq!(parse(&a(&["--help"])).unwrap().cmd, Cmd::Help);
+        assert_eq!(parse(&a(&["-V"])).unwrap().cmd, Cmd::Version);
+        assert_eq!(parse(&a(&["help"])).unwrap().cmd, Cmd::Help);
+        // --version court-circuite même sans commande valide.
+        assert_eq!(
+            parse(&a(&["--version", "bogus"])).unwrap().cmd,
+            Cmd::Version
+        );
+    }
+
+    #[test]
+    fn errors() {
+        assert_eq!(parse(&a(&[])), Err(Msg::NoCommand));
+        assert!(matches!(
+            parse(&a(&["wat"])),
+            Err(Msg::UnknownCommand { .. })
+        ));
+        assert!(matches!(
+            parse(&a(&["--nope", "scan"])),
+            Err(Msg::UnknownOption { .. })
+        ));
+        assert!(matches!(
+            parse(&a(&["--backend"])),
+            Err(Msg::MissingValue { .. })
+        ));
+        assert!(matches!(
+            parse(&a(&["scan", "extra"])),
+            Err(Msg::TooManyArgs { .. })
+        ));
+        assert!(matches!(
+            parse(&a(&["identify", "ECM", "extra"])),
+            Err(Msg::TooManyArgs { .. })
+        ));
+    }
+
+    #[test]
+    fn j2534_backend_is_refused() {
+        assert!(matches!(
+            parse(&a(&["--backend", "j2534", "scan"])),
+            Err(Msg::BackendUnavailable { .. })
+        ));
+        assert!(matches!(
+            parse(&a(&["--backend=foo", "scan"])),
+            Err(Msg::BackendUnavailable { .. })
+        ));
+    }
+
+    #[test]
+    fn lang_arg_extraction() {
+        assert_eq!(lang_arg_from(&a(&["--lang", "fr", "scan"])), Some(Lang::Fr));
+        assert_eq!(lang_arg_from(&a(&["scan", "--lang=en"])), Some(Lang::En));
+        assert_eq!(lang_arg_from(&a(&["--lang", "de"])), None);
+        assert_eq!(lang_arg_from(&a(&["scan"])), None);
+    }
+
+    #[test]
+    fn find_module_is_case_insensitive() {
+        let inv = inventory::saab_93();
+        assert!(find_module(&inv, "ecm").is_ok());
+        assert!(find_module(&inv, "UEC").is_ok());
+        assert!(matches!(
+            find_module(&inv, "zzz"),
+            Err(Msg::UnknownModule { .. })
+        ));
+    }
 }
