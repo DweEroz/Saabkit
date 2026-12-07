@@ -13,16 +13,20 @@
 //!
 //! Implémentations prévues du trait, à ajouter par les chantiers suivants :
 //! - `mock` : bus et calculateurs simulés (tests, sans voiture) ;
-//! - `j2534` : adaptateur Chipsoft J2534 Pro (phase 1d, câble en main).
+//! - `j2534` : **seam enfichable** [`j2534::PassThru`] (J2534-1/-2) testé sur
+//!   un PassThru simulé ; le binding réel de l'adaptateur Chipsoft (DLL 32 bits
+//!   ou pilote série) est différé, câble en main (phase 1d).
 //!
 //! Le trait et les types ci-dessous sont un **point de départ** posé par
 //! l'orchestrateur ; le chantier `sk-transport` peut les affiner selon les
 //! besoins du mock et de l'ISO-TP (filtres, lecture non bloquante...).
 
 pub mod isotp;
+pub mod j2534;
 pub mod mock;
 
 pub use isotp::{FlowStatus, IsoTpChannel, IsoTpConfig, IsoTpError, IsoTpParams, Pci};
+pub use j2534::{J2534Link, PassThru, PassThruMsg};
 pub use mock::MockLink;
 
 use std::fmt;
@@ -73,6 +77,9 @@ pub enum Error {
     BusNotOpen(Bus),
     /// Trame invalide (longueur, identifiant hors 11 bits...).
     Malformed(String),
+    /// Erreur propre à un backend d'adaptateur (p. ex. code J2534), qui n'est
+    /// ni une [`Error::Io`] Rust ni une trame [`Error::Malformed`].
+    Backend(String),
     /// Erreur de la couche ISO-TP (ISO 15765-2) : voir [`IsoTpError`].
     IsoTp(IsoTpError),
 }
@@ -84,6 +91,7 @@ impl fmt::Display for Error {
             Error::Io(e) => write!(f, "I/O error: {e}"),
             Error::BusNotOpen(bus) => write!(f, "bus {bus:?} not open"),
             Error::Malformed(s) => write!(f, "malformed frame: {s}"),
+            Error::Backend(s) => write!(f, "backend error: {s}"),
             Error::IsoTp(e) => write!(f, "ISO-TP: {e}"),
         }
     }
