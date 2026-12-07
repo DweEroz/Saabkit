@@ -21,7 +21,7 @@ use crate::i18n::t;
 use crate::link::WorkerMsg;
 use crate::messages::Msg;
 use crate::state::{Action, AppState, ACTIONS};
-use crate::worker;
+use crate::worker::{self, Job};
 use eframe::egui;
 use std::sync::mpsc::Receiver;
 
@@ -42,6 +42,19 @@ impl GuiApp {
         let (tx, rx) = std::sync::mpsc::channel();
         self.state.begin(action);
         worker::spawn(action.job(), tx);
+        self.rx = Some(rx);
+        ctx.request_repaint();
+    }
+
+    /// Lance l'**écriture** confirmée : effacement des défauts de l'ECM
+    /// ([`Job::ClearDtc`]). Même mécanique que [`launch`](Self::launch) (thread
+    /// de fond + canal), mais passe par [`AppState::begin_clear`] : ce chemin
+    /// n'est atteint qu'après le clic « Confirmer l'effacement » de la modale,
+    /// jamais au seul clic sur le bouton « Effacer les défauts ».
+    fn launch_clear(&mut self, ctx: &egui::Context) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.state.begin_clear();
+        worker::spawn(Job::ClearDtc, tx);
         self.rx = Some(rx);
         ctx.request_repaint();
     }
@@ -79,6 +92,9 @@ impl eframe::App for GuiApp {
         let busy = self.state.running;
         let mut toggle = false;
         let mut launch: Option<Action> = None;
+        // Clic sur « Effacer les défauts » : n'écrit rien, demande seulement la
+        // confirmation (la modale s'affiche plus bas dans ce même rendu).
+        let mut ask_clear = false;
 
         egui::Panel::top("sk_top").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -113,6 +129,20 @@ impl eframe::App for GuiApp {
                 } else if !self.state.log.is_empty() {
                     ui.label(t(Msg::Done));
                 }
+
+                // Section « Écriture », visuellement détachée des lectures, en
+                // bas de la colonne : la seule opération qui écrit dans un
+                // calculateur. Le clic n'écrit rien (il ouvre la confirmation).
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                    ui.add_space(8.0);
+                    let clear_btn =
+                        egui::Button::new(t(Msg::BtnClear)).min_size(egui::vec2(180.0, 36.0));
+                    if ui.add_enabled(!busy, clear_btn).clicked() {
+                        ask_clear = true;
+                    }
+                    ui.label(t(Msg::WriteSection));
+                    ui.separator();
+                });
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
@@ -125,6 +155,41 @@ impl eframe::App for GuiApp {
                     }
                 });
         });
+
+        // Le clic sur « Effacer les défauts » lève seulement la demande de
+        // confirmation ; aucune écriture ici.
+        if ask_clear {
+            self.state.request_clear_confirm();
+        }
+
+        // Boîte de dialogue modale de confirmation d'écriture : l'écriture ne
+        // part qu'au clic sur « Confirmer l'effacement ». « Annuler » referme
+        // sans rien écrire. Tant qu'elle est ouverte, le fond est bloqué (c'est
+        // le rôle d'`egui::Modal`), donc aucun autre bouton n'est actionnable.
+        if self.state.confirm_clear {
+            let mut confirmed = false;
+            let mut cancelled = false;
+            egui::Modal::new(egui::Id::new("sk_clear_confirm")).show(&ctx, |ui| {
+                ui.set_width(380.0);
+                ui.heading(t(Msg::BtnClear));
+                ui.add_space(8.0);
+                ui.label(t(Msg::ClearConfirmPrompt));
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button(t(Msg::ConfirmClear)).clicked() {
+                        confirmed = true;
+                    }
+                    if ui.button(t(Msg::CancelClear)).clicked() {
+                        cancelled = true;
+                    }
+                });
+            });
+            if confirmed {
+                self.launch_clear(&ctx);
+            } else if cancelled {
+                self.state.cancel_clear();
+            }
+        }
 
         if toggle {
             self.state.toggle_lang();

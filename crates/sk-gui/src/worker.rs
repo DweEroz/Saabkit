@@ -13,18 +13,24 @@
 //! crates/bk-gui/src/worker.rs) : un `enum Job`, un `run_job` sans egui testé
 //! sur le simulateur, et un `spawn` qui lance le travail sur un thread.
 
-use crate::link::{GuiSink, WorkerMsg};
+use crate::link::{GuiSink, GuiWriteSink, WorkerMsg};
 use crate::messages::Msg;
+use sk_coding::backup::DEFAULT_DIR;
+use sk_coding::guard::GuardPolicy;
 use sk_obd::services::pid;
 use sk_obd::{addr, CurrentData, DtcList, ObdClient, PidValue};
-use sk_session::inventory::{self, ModuleInfo};
+use sk_session::inventory::{self, ModuleId, ModuleInfo};
 use sk_session::{bring_up, identify, read_dtcs, scan};
 use sk_transport::{Bus, CanLink, IsoTpChannel, MockLink};
+use sk_write::{backup_and_clear, ClearStatus};
 use std::error::Error;
+use std::path::Path;
 use std::sync::mpsc::Sender;
+use std::time::SystemTime;
 
 /// Ce que l'utilisateur a demandé. Toutes les opérations sont en **lecture
-/// seule** (aucune écriture, pas d'accès sécurité 0x27).
+/// seule** sauf [`Job::ClearDtc`], la seule écriture de la GUI (effacement des
+/// défauts de l'ECM sous garde). Aucun accès sécurité 0x27.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Job {
     /// Balaye l'inventaire (présence par module).
@@ -38,6 +44,12 @@ pub enum Job {
     /// Mise en route : balayage, identification et défauts des présents, puis
     /// relevé OBD-II de l'ECM.
     BringUp,
+    /// **Écriture (ECM uniquement).** Efface les défauts de l'ECM via
+    /// `sk_write::backup_and_clear` : sauvegarde vérifiée → `WriteGuard` →
+    /// effacement `0x04` sous garde. N'est lancé qu'après confirmation explicite
+    /// dans la fenêtre (voir state.rs / ui.rs) ; n'émet aucune autre écriture,
+    /// pas de 0x27. Le CIM est refusé par la bibliothèque (hors périmètre).
+    ClearDtc,
 }
 
 /// Exécute `job` jusqu'au bout sur le thread courant, en poussant les
@@ -80,8 +92,67 @@ pub fn run_job(job: Job, link: &mut MockLink, sink: &mut GuiSink) {
             sink.push_msg(Msg::ObdSectionHeader);
             emit_obd(link, sink, |e| Msg::BringUpObdError { e });
         }
+        Job::ClearDtc => clear_ecm_dtc(link, &inv, sink),
     }
     let _ = sink.tx.send(WorkerMsg::Done);
+}
+
+// ----------------------------------------------------------------------------
+// Écriture : effacement des défauts de l'ECM sous garde (seule écriture de la GUI)
+// ----------------------------------------------------------------------------
+
+/// Efface les défauts de l'**ECM** via l'unique point d'écriture
+/// `sk_write::backup_and_clear` (sauvegarde vérifiée → `WriteGuard` → effacement
+/// `0x04` sous garde). Cible l'ECM comme le CLI `clear-dtc` sans argument ; le
+/// CIM et les autres modules ne sont jamais ciblés (la bibliothèque refuse de
+/// toute façon tout module hors périmètre d'écriture v1).
+///
+/// Chaque étape est poussée en ligne de journal : la progression via un
+/// [`GuiWriteSink`], l'issue finale (`ClearStatus`) via `push_clear_outcome`
+/// (parité avec `print_clear_outcome` du CLI). Une erreur **avant émission**
+/// (module hors périmètre, bus, sauvegarde ou garde) donne une ligne
+/// [`Msg::ClearWriteError`]. Ne panique jamais ; se termine toujours (le `Done`
+/// final est émis par `run_job`).
+fn clear_ecm_dtc(link: &mut MockLink, inv: &[ModuleInfo], sink: &mut GuiSink) {
+    // Cible : l'ECM de l'inventaire. Absent (ne devrait pas arriver sur la 9-3
+    // II simulée) → ligne d'erreur, pas de panique.
+    let Some(ecm) = inv.iter().find(|m| m.id == ModuleId::Ecm) else {
+        sink.push_msg(Msg::ClearWriteError {
+            e: "ECM not found in inventory".to_string(),
+        });
+        return;
+    };
+
+    let mut write_sink = GuiWriteSink::new(sink.tx.clone());
+    match backup_and_clear(
+        link,
+        ecm,
+        Path::new(DEFAULT_DIR),
+        GuardPolicy::default(),
+        SystemTime::now(),
+        env!("CARGO_PKG_VERSION"),
+        &mut write_sink,
+    ) {
+        Ok(report) => push_clear_outcome(sink, &report.status),
+        // Erreur avant toute émission (hors périmètre, transport, sauvegarde,
+        // garde) : aucune requête d'effacement n'a été envoyée.
+        Err(e) => sink.push_msg(Msg::ClearWriteError { e: e.to_string() }),
+    }
+}
+
+/// Met en forme l'issue finale d'un effacement en une ligne de journal, comme
+/// `print_clear_outcome` du CLI (`crates/sk-cli/src/main.rs`). Le module étant
+/// toujours l'ECM, les messages n'ont pas de champ `{m}`.
+fn push_clear_outcome(sink: &mut GuiSink, status: &ClearStatus) {
+    match status {
+        ClearStatus::Cleared { .. } => sink.push_msg(Msg::ClearDone),
+        ClearStatus::Negative { nrc, nrc_name, .. } => sink.push_msg(Msg::ClearNegative {
+            nrc: *nrc,
+            name: (*nrc_name).to_string(),
+        }),
+        ClearStatus::Failed { error, .. } => sink.push_msg(Msg::ClearFailed { e: error.clone() }),
+        ClearStatus::Refused { reason } => sink.push_msg(Msg::ClearRefused { e: reason.clone() }),
+    }
 }
 
 /// Modules présents d'un balayage **silencieux** (sink muet) : on ne veut pas
@@ -320,6 +391,37 @@ mod tests {
             lines.iter().any(|l| l.contains("850")),
             "bring-up doit maintenant relever l'OBD (régime 850) ; lignes : {lines:?}"
         );
+    }
+
+    #[test]
+    fn clear_dtc_runs_under_guard_and_finishes() {
+        // L'effacement des défauts de l'ECM simulé : backup_and_clear écrit un
+        // lot de sauvegarde vérifié dans DEFAULT_DIR (« backups », gitignoré)
+        // puis émet 0x04. L'ECM de saab_93() répond 0x44 → Cleared. On vérifie
+        // que le job finit par Done sans panique et produit des lignes d'issue
+        // (jeton neutre « ECM », identique dans les deux langues).
+        //
+        // run_job utilise DEFAULT_DIR en chemin relatif (comme le CLI) : le lot
+        // atterrit sous `backups/` dans le dossier de travail des tests. On
+        // nettoie après coup, et seulement si ce dossier n'existait pas avant,
+        // pour ne pas effacer d'éventuelles sauvegardes locales.
+        let backups = Path::new(DEFAULT_DIR);
+        let existed_before = backups.exists();
+
+        let lines = run_and_collect(Job::ClearDtc);
+        assert!(
+            !lines.is_empty(),
+            "clear-dtc doit produire au moins une ligne d'issue"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains("ECM")),
+            "clear-dtc doit rapporter une issue pour l'ECM ; lignes : {lines:?}"
+        );
+
+        // Nettoyage : ne touche au dossier que si le job l'a créé.
+        if !existed_before {
+            let _ = std::fs::remove_dir_all(backups);
+        }
     }
 
     #[test]

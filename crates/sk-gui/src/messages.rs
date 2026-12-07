@@ -80,6 +80,29 @@ catalog! {
     // du CLI (« le reste tient »), car le balayage des modules a déjà réussi.
     BringUpObdError { e: String } => "OBD-II indisponible ({e}) — le reste de la mise en route tient.", "OBD-II unavailable ({e}) — the rest of the bring-up still stands.";
 
+    // ------------------------------------------------------------- écriture (clear-dtc ECM)
+    // Section « Écriture » du panneau latéral et bouton qui ouvre la
+    // confirmation (aucune écriture au clic : voir ui.rs). Seule opération
+    // d'écriture de la GUI, ECM uniquement (CLAUDE.md, docs/SECURITY-ACCESS.md).
+    WriteSection => "Écriture", "Write";
+    BtnClear => "Effacer les défauts", "Clear faults";
+    // Avertissement de la boîte de dialogue modale : l'écriture n'a lieu
+    // qu'après « Confirmer l'effacement ». Reprend l'esprit du `ClearWarn` du
+    // CLI (crates/sk-cli/src/messages.rs), adapté à l'ECM seul.
+    ClearConfirmPrompt => "Effacer les défauts de l'ECM ? Ceci ÉCRIT dans le calculateur ; une sauvegarde vérifiée est faite d'abord.", "Clear the ECM faults? This WRITES to the ECU; a verified backup is made first.";
+    ConfirmClear => "Confirmer l'effacement", "Confirm clear";
+    CancelClear => "Annuler", "Cancel";
+    // Lignes d'issue, reprises mot pour mot du catalogue de sk-cli
+    // (crates/sk-cli/src/messages.rs) ; le module étant toujours l'ECM, le
+    // placeholder `{m}` du CLI est remplacé par le libellé fixe « ECM ».
+    ClearBackupReady { id: String } => "Sauvegarde vérifiée : {id}", "Verified backup: {id}";
+    ClearEmitting => "Émission de l'effacement…", "Sending clear request…";
+    ClearDone => "ECM : défauts effacés.", "ECM: faults cleared.";
+    ClearNegative { nrc: u8, name: String } => "ECM : effacement refusé par le calculateur (NRC 0x{nrc:02X} {name}).", "ECM: clear refused by the ECU (NRC 0x{nrc:02X} {name}).";
+    ClearFailed { e: String } => "ECM : effacement impossible ({e}).", "ECM: clear failed ({e}).";
+    ClearRefused { e: String } => "ECM : garde refusée, rien n'a été émis ({e}).", "ECM: guard refused, nothing sent ({e}).";
+    ClearWriteError { e: String } => "effacement impossible avant toute émission : {e}", "clear impossible before any emission: {e}";
+
     // ------------------------------------------------------------- aide / version / erreurs d'arguments
     VersionLine { version: String } => "saabkit-gui {version}", "saabkit-gui {version}";
     Usage =>

@@ -81,6 +81,11 @@ pub struct AppState {
     pub running: bool,
     /// Les lignes de journal affichées dans le panneau central.
     pub log: Vec<String>,
+    /// Une confirmation d'effacement est en attente : la boîte de dialogue
+    /// modale est affichée et **rien n'a encore été écrit**. L'écriture ne part
+    /// qu'au clic sur « Confirmer l'effacement » (voir ui.rs) ; le simple clic
+    /// sur le bouton « Effacer les défauts » ne fait que lever ce drapeau.
+    pub confirm_clear: bool,
 }
 
 impl AppState {
@@ -89,6 +94,7 @@ impl AppState {
             lang,
             running: false,
             log: Vec::new(),
+            confirm_clear: false,
         }
     }
 
@@ -119,6 +125,32 @@ impl AppState {
     /// Marque l'opération terminée (boutons réactivés).
     pub fn finish(&mut self) {
         self.running = false;
+    }
+
+    /// Clic sur « Effacer les défauts » : **n'écrit rien**, demande seulement la
+    /// confirmation (la modale s'affiche au prochain rendu). Sans effet si une
+    /// opération tourne déjà (le bouton est alors désactivé de toute façon).
+    pub fn request_clear_confirm(&mut self) {
+        if !self.running {
+            self.confirm_clear = true;
+        }
+    }
+
+    /// Clic sur « Annuler » dans la modale : referme la confirmation, **rien
+    /// n'est écrit**.
+    pub fn cancel_clear(&mut self) {
+        self.confirm_clear = false;
+    }
+
+    /// Démarre l'effacement confirmé : referme la modale, vide le journal, y
+    /// pose l'avertissement d'écriture et passe en « en cours ». L'UI lance
+    /// ensuite le travail de fond [`crate::worker::Job::ClearDtc`] (qui est le
+    /// seul à appeler `sk_write::backup_and_clear`).
+    pub fn begin_clear(&mut self) {
+        self.confirm_clear = false;
+        self.running = true;
+        self.log.clear();
+        self.log.push(t(Msg::ClearConfirmPrompt));
     }
 }
 
@@ -151,6 +183,54 @@ mod tests {
 
         s.finish();
         assert!(!s.running);
+    }
+
+    #[test]
+    fn clear_confirm_is_a_gate_not_a_write() {
+        // Le clic sur « Effacer les défauts » lève seulement le drapeau de
+        // confirmation : aucune opération ne démarre (running reste faux, le
+        // journal n'est pas touché). L'écriture a son propre chemin (begin_clear
+        // → Job::ClearDtc), jamais déclenché ici.
+        let mut s = AppState::new(Lang::En);
+        s.push("ligne".into());
+        s.request_clear_confirm();
+        assert!(s.confirm_clear, "le clic doit demander la confirmation");
+        assert!(!s.running, "le clic ne lance aucun job");
+        assert_eq!(s.log.len(), 1, "le clic n'écrit ni ne vide le journal");
+
+        // « Annuler » referme la confirmation sans rien lancer.
+        s.cancel_clear();
+        assert!(!s.confirm_clear);
+        assert!(!s.running);
+    }
+
+    #[test]
+    fn begin_clear_closes_the_modal_and_marks_running() {
+        // « Confirmer l'effacement » : la modale se referme, l'opération passe
+        // en cours et le journal démarre sur l'avertissement d'écriture.
+        let mut s = AppState::new(Lang::En);
+        s.request_clear_confirm();
+        s.begin_clear();
+        assert!(!s.confirm_clear, "begin_clear referme la modale");
+        assert!(s.running);
+        assert_eq!(
+            s.log.len(),
+            1,
+            "l'avertissement d'écriture ouvre le journal"
+        );
+        s.finish();
+        assert!(!s.running);
+    }
+
+    #[test]
+    fn clear_confirm_is_ignored_while_running() {
+        // Pendant un job (bouton désactivé), une demande de confirmation est
+        // sans effet : on n'empile pas une écriture sur une opération en cours.
+        let mut s = AppState::new(Lang::En);
+        s.begin(Action::Scan);
+        assert!(s.running);
+        s.request_clear_confirm();
+        assert!(!s.confirm_clear);
     }
 
     #[test]

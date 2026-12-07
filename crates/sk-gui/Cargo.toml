@@ -26,6 +26,16 @@ sk-transport.workspace = true
 # température, DTC stockés, VIN) via `ObdClient`. Mêmes lectures que la commande
 # `saabkit obd` du CLI. Aucun mode à effet (pas de 0x04).
 sk-obd.workspace = true
+# Chemin d'**écriture gardé** : unique opération d'écriture de la GUI,
+# l'effacement des défauts de l'ECM via `sk_write::backup_and_clear`
+# (sauvegarde vérifiée → WriteGuard → effacement 0x04 sous garde). Équivalent de
+# la commande `clear-dtc` du CLI ; aucune autre écriture, pas d'accès 0x27.
+sk-write.workspace = true
+# Doctrine de garde/sauvegarde employée par le chemin d'écriture ci-dessus :
+# `backup::DEFAULT_DIR` (dossier des sauvegardes, gitignoré) et
+# `guard::GuardPolicy` (politique de fraîcheur de la garde). Mêmes valeurs que
+# le CLI.
+sk-coding.workspace = true
 # Fenêtre, saisie et rendu en Rust pur (MIT OR Apache-2.0). Sans features par
 # défaut : rendu OpenGL (glow) seulement et polices embarquées. Pas de wgpu,
 # accesskit, x11/wayland pour la v1 : empreinte minimale, Windows d'abord ; le

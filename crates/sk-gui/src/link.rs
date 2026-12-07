@@ -19,6 +19,7 @@ use crate::messages::Msg;
 use sk_session::inventory::ModuleInfo;
 use sk_session::{DtcView, Event, EventSink, FaultOutcome, Presence};
 use sk_transport::Bus;
+use sk_write::{WriteEvent, WriteSink};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Sender;
 
@@ -81,6 +82,51 @@ impl EventSink for GuiSink {
             // Si la fenêtre s'est fermée (récepteur disparu), on ignore :
             // l'opération en cours se termine sans bruit.
             let _ = self.tx.send(WorkerMsg::Line(line));
+        }
+    }
+}
+
+/// Sink d'écriture de la GUI : reçoit les [`WriteEvent`] de l'unique opération
+/// d'écriture (`sk_write::backup_and_clear`, effacement des défauts de l'ECM) et
+/// pousse chacun, mis en forme depuis le catalogue FR/EN, dans le même canal que
+/// [`GuiSink`]. Équivalent de `CliWriteSink` du CLI
+/// (`crates/sk-cli/src/sink.rs`), pour que CLI et GUI disent la même chose.
+///
+/// Comme `CliWriteSink`, il ne rend pas de ligne pour l'annonce interne
+/// ([`WriteEvent::WriteAnnounced`]) ni pour l'issue finale
+/// ([`WriteEvent::Finished`]) : l'issue est mise en forme par le worker depuis le
+/// `ClearStatus` du rapport (parité avec `print_clear_outcome` du CLI). Les DTC
+/// lus avant effacement ([`WriteEvent::FaultsBeforeClear`]) ne sont pas affichés
+/// par la GUI v1 (son seul jeu de lignes d'écriture est celui des issues).
+pub struct GuiWriteSink {
+    tx: Sender<WorkerMsg>,
+}
+
+impl GuiWriteSink {
+    /// Construit le sink sur un clone de l'émetteur du [`GuiSink`] : les deux
+    /// écrivent dans le même canal, dans l'ordre (le worker est synchrone).
+    pub fn new(tx: Sender<WorkerMsg>) -> Self {
+        Self { tx }
+    }
+
+    fn push(&self, msg: Msg) {
+        // Fenêtre fermée (récepteur disparu) : envoi ignoré sans bruit.
+        let _ = self.tx.send(WorkerMsg::Line(t(msg)));
+    }
+}
+
+impl WriteSink for GuiWriteSink {
+    fn emit(&mut self, ev: WriteEvent<'_>) {
+        match ev {
+            WriteEvent::BackupReady { bundle } => self.push(Msg::ClearBackupReady {
+                id: bundle.to_string(),
+            }),
+            WriteEvent::Emitting => self.push(Msg::ClearEmitting),
+            // Annonce interne, DTC d'avant effacement et issue finale : pas de
+            // ligne ici (voir la doc du type).
+            WriteEvent::FaultsBeforeClear(_)
+            | WriteEvent::WriteAnnounced { .. }
+            | WriteEvent::Finished(_) => {}
         }
     }
 }
