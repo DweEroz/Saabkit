@@ -33,9 +33,10 @@
 //! # Périmètre : l'échange 0x27 et rien d'autre
 //!
 //! Cette crate n'émet **que** l'échange 0x27 (plus TesterPresent `0x3E` pour le
-//! maintien de session, cf. [`SecurityAccess::keep_alive`]). Aucune opération
-//! consécutive (pas de `0x3B`/`0xAE`/`0x34`/`0x36`write, pas d'écriture VIN ni
-//! de codage) : déverrouiller n'écrit rien de persistant, c'est l'ouverture
+//! maintien de session, cf. [`SecurityAccess::keep_alive`]). Aucun des services
+//! d'écriture GMLAN n'est émis — writeDataByIdentifier `0x3B`, deviceControl
+//! `0xAE`, requestDownload `0x34`, transferData `0x36` —, ni écriture VIN ni
+//! codage : déverrouiller n'écrit rien de persistant, c'est l'ouverture
 //! d'une session de sécurité. Ce qui se fait **une fois déverrouillé** (écriture
 //! réelle) vit ailleurs, plus tard, et reste sous `WriteGuard` (sk-coding /
 //! sk-write). Le CIM, l'antidémarrage et les clés ne sont jamais ciblés en

@@ -303,6 +303,32 @@ mod tests {
         )
     }
 
+    /// ECM qui renvoie une graine valide (non nulle) à la requestSeed impaire,
+    /// PUIS un NRC fixe à la sendKey paire — quelle que soit la clé reçue. Simule
+    /// un verrouillage qui tombe APRÈS une graine valide (p. ex. `7F 27 37` /
+    /// `7F 27 36` en réponse à la sendKey), pas dès la requestSeed. Répond aussi
+    /// au TesterPresent.
+    fn nrc_on_key_ecm(seed: u16, nrc: u8) -> SimEcu {
+        SimEcu::new(
+            Bus::P,
+            addr::ECM_REQUEST,
+            addr::ECM_RESPONSE,
+            move |req| match (req.first().copied(), req.get(1).copied()) {
+                (Some(0x3E), _) => vec![vec![0x7E]],
+                // requestSeed : sous-fonction impaire → graine valide.
+                (Some(0x27), Some(level)) if level % 2 == 1 => {
+                    let [hi, lo] = seed.to_be_bytes();
+                    vec![vec![0x67, level, hi, lo]]
+                }
+                // sendKey : sous-fonction paire → NRC de verrouillage, peu importe
+                // la clé.
+                (Some(0x27), Some(sub)) if sub % 2 == 0 => vec![vec![0x7F, 0x27, nrc]],
+                (Some(sid), _) => vec![vec![0x7F, sid, 0x11]],
+                (None, _) => Vec::new(),
+            },
+        )
+    }
+
     /// ECM qui renvoie un NRC fixe à toute requestSeed (délai 0x37, blocage
     /// 0x36…), et répond au TesterPresent.
     fn nrc_on_seed_ecm(nrc: u8) -> SimEcu {
@@ -425,6 +451,33 @@ mod tests {
         }
         assert_eq!(request_seed_frames(&link), 1);
         assert_eq!(send_key_frames(&link), 0);
+    }
+
+    #[test]
+    fn lockout_nrc_after_valid_seed_on_send_key_is_not_retried() {
+        // Graine valide à la requestSeed, PUIS 7F 27 37 en réponse à la sendKey :
+        // le verrouillage tombe APRÈS l'envoi de la clé (chemin parse_key →
+        // Negative → refused), pas dès la requestSeed. Prouve que l'issue est le
+        // bon UnlockOutcome de verrouillage, SANS réémission, et qu'il y a eu
+        // exactement une requestSeed et une sendKey.
+        for (nrc, want) in [
+            (0x37u8, UnlockOutcome::TimeDelayActive),
+            (0x36u8, UnlockOutcome::Locked { nrc: 0x36 }),
+        ] {
+            let mut link = open(nrc_on_key_ecm(0x4321, nrc));
+            {
+                let chan = IsoTpChannel::new(&mut link, addr::ecm(Bus::P));
+                let mut gm = GmlanClient::new(chan);
+                let mut sa = SecurityAccess::new(&mut gm);
+                let outcome = sa.unlock(0x01, &fake_algo()).unwrap();
+                assert_eq!(outcome, want);
+                assert!(!outcome.is_unlocked());
+            }
+            // Doctrine : la sendKey a bien été émise (une fois), puis arrêt — aucun
+            // réessai de graine ni de clé.
+            assert_eq!(request_seed_frames(&link), 1);
+            assert_eq!(send_key_frames(&link), 1);
+        }
     }
 
     #[test]
