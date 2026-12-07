@@ -43,6 +43,17 @@ struct Options {
     lang: Option<Lang>,
     /// Premier argument inconnu.
     unknown: Option<String>,
+    /// Option à valeur (`--lang`) laissée sans valeur, ou suivie d'un jeton qui
+    /// ressemble à une option : on le signale au lieu d'avaler le drapeau
+    /// suivant (parité avec `sk-cli`, `Msg::MissingValue`).
+    missing_value: Option<String>,
+}
+
+/// Vrai si `t` ressemble à une option (`-x`, `--opt`) et non à une valeur. Le
+/// seul `-` (entrée standard par convention) n'en est pas une. Repris de
+/// `sk-cli` (crates/sk-cli/src/main.rs : `looks_like_option`).
+fn looks_like_option(t: &str) -> bool {
+    t.starts_with('-') && t != "-"
 }
 
 fn parse_args(args: &[OsString]) -> Options {
@@ -51,7 +62,8 @@ fn parse_args(args: &[OsString]) -> Options {
     let mut it = args
         .iter()
         .skip(1)
-        .map(|a| a.to_string_lossy().into_owned());
+        .map(|a| a.to_string_lossy().into_owned())
+        .peekable();
     while let Some(a) = it.next() {
         match a.as_str() {
             "--mock" => o.backend = Backend::Mock,
@@ -59,7 +71,18 @@ fn parse_args(args: &[OsString]) -> Options {
             "-h" | "--help" => o.help = true,
             "-V" | "--version" => o.version = true,
             "--lang" => {
-                o.lang = it.next().and_then(|v| Lang::from_tag(&v));
+                // Ne consommer le jeton suivant que s'il peut être une valeur.
+                // S'il manque ou ressemble à une option (p. ex.
+                // `--lang --j2534`), on refuse et on s'arrête là plutôt que
+                // d'avaler le drapeau — sinon le backend basculerait en silence.
+                let has_value = it.peek().is_some_and(|v| !looks_like_option(v));
+                if has_value {
+                    let v = it.next().unwrap_or_default();
+                    o.lang = Lang::from_tag(&v);
+                } else {
+                    o.missing_value = Some(a);
+                    return o;
+                }
             }
             s if s.starts_with("--lang=") => {
                 o.lang = Lang::from_tag(&s["--lang=".len()..]);
@@ -79,6 +102,12 @@ fn main() -> ExitCode {
     let opts = parse_args(&args);
     i18n::set(i18n::detect(opts.lang));
 
+    // Valeur d'option manquante (p. ex. `--lang --j2534`) : on refuse avant tout
+    // le reste, comme le CLI, pour ne pas lancer la fenêtre sur un choix avalé.
+    if let Some(opt) = opts.missing_value {
+        eprintln!("{}", i18n::t(Msg::MissingValue { opt }));
+        return ExitCode::from(2);
+    }
     if opts.help {
         println!("{}", Msg::Usage);
         return ExitCode::SUCCESS;
@@ -166,6 +195,27 @@ mod tests {
         let o = parse_args(&a(&["gui", "--lang", "de"]));
         assert_eq!(o.lang, None);
         assert!(o.unknown.is_none());
+        assert!(o.missing_value.is_none());
+    }
+
+    #[test]
+    fn lang_without_value_does_not_swallow_next_option() {
+        // `--lang --j2534` ne doit pas prendre `--j2534` pour une langue : valeur
+        // manquante signalée, et SURTOUT le backend reste le défaut (simulateur),
+        // jamais basculé en silence vers le boîtier. Parité avec le CLI
+        // (option_valued_flag_does_not_swallow_next_option).
+        let o = parse_args(&a(&["gui", "--lang", "--j2534"]));
+        assert_eq!(o.missing_value.as_deref(), Some("--lang"));
+        assert_eq!(
+            o.backend,
+            Backend::Mock,
+            "le backend ne doit pas basculer sur un --lang mal formé"
+        );
+        assert_eq!(o.lang, None);
+        // `--lang` en fin de ligne (sans valeur du tout) : même refus.
+        let o = parse_args(&a(&["gui", "--lang"]));
+        assert_eq!(o.missing_value.as_deref(), Some("--lang"));
+        assert_eq!(o.backend, Backend::Mock);
     }
 
     #[test]

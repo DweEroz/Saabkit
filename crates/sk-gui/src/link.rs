@@ -28,6 +28,13 @@ use std::sync::mpsc::Sender;
 pub enum WorkerMsg {
     /// Une ligne de journal, déjà mise en forme dans la langue courante.
     Line(String),
+    /// L'ouverture du boîtier a réussi : l'UI peut afficher « connecté ». N'est
+    /// émis que pour un vrai boîtier (le simulateur n'a pas de connexion).
+    LinkOpened,
+    /// L'ouverture du boîtier a échoué : l'UI affiche « indisponible ». La
+    /// ligne d'erreur lisible est poussée séparément ([`Msg::LinkOpenError`] /
+    /// [`Msg::LinkWindowsRequired`]) ; ce message ne porte que l'état.
+    LinkOpenFailed,
     /// L'opération est terminée (toujours le dernier message d'un job).
     Done,
 }
@@ -72,6 +79,18 @@ impl GuiSink {
     /// s'est fermée (récepteur disparu), l'envoi est ignoré sans bruit.
     pub fn push_msg(&mut self, msg: Msg) {
         let _ = self.tx.send(WorkerMsg::Line(t(msg)));
+    }
+
+    /// Signale à la fenêtre que le boîtier s'est ouvert (met l'état de connexion
+    /// à « connecté »). Fenêtre fermée (récepteur disparu) : envoi ignoré.
+    pub fn link_opened(&mut self) {
+        let _ = self.tx.send(WorkerMsg::LinkOpened);
+    }
+
+    /// Signale à la fenêtre un échec d'ouverture du boîtier (état « indisponible
+    /// »). La ligne d'erreur lisible est poussée à part via [`push_msg`].
+    pub fn link_failed(&mut self) {
+        let _ = self.tx.send(WorkerMsg::LinkOpenFailed);
     }
 }
 

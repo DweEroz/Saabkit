@@ -17,11 +17,22 @@ use crate::i18n::catalog;
 catalog! {
     // ------------------------------------------------------------- fenêtre
     Title => "saabkit", "saabkit";
-    Subtitle => "Diagnostic Saab 9-3 II — lecture seule", "Saab 9-3 II diagnostics — read-only";
+    // « par défaut » est exact : la GUI est en lecture seule sauf l'unique
+    // écriture gardée (« Effacer les défauts », effacement DTC de l'ECM). Même
+    // formulation que le CLI (crates/sk-cli/src/messages.rs).
+    Subtitle => "Diagnostic Saab 9-3 II — lecture seule par défaut", "Saab 9-3 II diagnostics — read-only by default";
     // Libellé du backend actif, affiché en lecture seule dans la barre du haut
-    // (choisi au lancement, jamais basculé à l'exécution).
+    // (choisi au lancement, jamais basculé à l'exécution). Le libellé du J2534
+    // reflète l'état de connexion réel (voir state.rs : `AppState::backend_label`).
     BackendMock => "Simulateur", "Simulator";
     BackendJ2534 => "Boîtier J2534", "J2534 device";
+    // États de connexion du boîtier J2534, reflétés dans la barre du haut : tant
+    // qu'aucune ouverture n'a réussi, on n'affirme pas qu'un appareil est
+    // connecté (le CLI n'annonce « boîtier J2534 » qu'après un open_link réussi).
+    // Le worker pousse le signal d'ouverture/échec ; state.rs tient l'état.
+    BackendJ2534NotConnected => "J2534 — non connecté", "J2534 — not connected";
+    BackendJ2534Connected => "J2534 — connecté", "J2534 — connected";
+    BackendJ2534Unavailable => "J2534 — indisponible", "J2534 — unavailable";
     // Étiquette du bouton de bascule : montre la langue vers laquelle on bascule
     // (en français, on propose « English » ; en anglais, « Français »).
     LangToggle => "English", "Français";
@@ -118,9 +129,13 @@ catalog! {
     // ------------------------------------------------------------- aide / version / erreurs d'arguments
     VersionLine { version: String } => "saabkit-gui {version}", "saabkit-gui {version}";
     Usage =>
-        "saabkit-gui — interface graphique du diagnostic Saab 9-3 II (lecture seule)\n\nUtilisation :\n    saabkit-gui [OPTIONS]\n\nOptions :\n    --mock          backend simulé (défaut)\n    --j2534         vrai boîtier de diagnostic PassThru J2534 (Windows)\n    --lang fr|en    langue de l'interface (défaut : environnement, sinon en)\n    -h, --help      cette aide\n    -V, --version   version\n\nLa fenêtre offre cinq opérations de lecture seule : « Balayer »,\n« Identifier », « Défauts », « OBD-II » et « Mise en route ».",
-        "saabkit-gui — graphical interface for Saab 9-3 II diagnostics (read-only)\n\nUsage:\n    saabkit-gui [OPTIONS]\n\nOptions:\n    --mock          simulated backend (default)\n    --j2534         real J2534 PassThru diagnostic device (Windows)\n    --lang fr|en    interface language (default: environment, else en)\n    -h, --help      this help\n    -V, --version   version\n\nThe window offers five read-only operations: \"Scan\", \"Identify\",\n\"Faults\", \"OBD-II\" and \"Bring-up\".";
+        "saabkit-gui — interface graphique du diagnostic Saab 9-3 II (lecture seule par défaut)\n\nUtilisation :\n    saabkit-gui [OPTIONS]\n\nOptions :\n    --mock          backend simulé (défaut)\n    --j2534         vrai boîtier de diagnostic PassThru J2534 (Windows)\n    --lang fr|en    langue de l'interface (défaut : environnement, sinon en)\n    -h, --help      cette aide\n    -V, --version   version\n\nLa fenêtre offre cinq opérations de lecture seule : « Balayer »,\n« Identifier », « Défauts », « OBD-II » et « Mise en route ».\nUne seule opération écrit dans un calculateur : « Effacer les défauts »\n(effacement des défauts de l'ECM), sous confirmation et après une\nsauvegarde vérifiée.",
+        "saabkit-gui — graphical interface for Saab 9-3 II diagnostics (read-only by default)\n\nUsage:\n    saabkit-gui [OPTIONS]\n\nOptions:\n    --mock          simulated backend (default)\n    --j2534         real J2534 PassThru diagnostic device (Windows)\n    --lang fr|en    interface language (default: environment, else en)\n    -h, --help      this help\n    -V, --version   version\n\nThe window offers five read-only operations: \"Scan\", \"Identify\",\n\"Faults\", \"OBD-II\" and \"Bring-up\".\nA single operation writes to an ECU: \"Clear faults\" (clearing the ECM\nfaults), after confirmation and a verified backup.";
     UnknownArg { a: String } => "argument inconnu « {a} » (voir --help)", "unknown argument \"{a}\" (see --help)";
+    // Une option à valeur (`--lang`) sans valeur, ou suivie d'un jeton qui
+    // ressemble à une option : on refuse plutôt que d'avaler le drapeau suivant.
+    // Même erreur que `sk-cli` (crates/sk-cli/src/messages.rs : MissingValue).
+    MissingValue { opt: String } => "l'option {opt} attend une valeur (voir --help)", "option {opt} needs a value (see --help)";
     RunError { e: String } => "impossible d'ouvrir la fenêtre : {e}", "could not open the window: {e}";
 }
 

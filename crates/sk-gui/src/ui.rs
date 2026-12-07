@@ -68,6 +68,10 @@ impl GuiApp {
         loop {
             match rx.try_recv() {
                 Ok(WorkerMsg::Line(line)) => self.state.push(line),
+                // Signaux de connexion du boîtier : ils ne vont pas au journal,
+                // ils mettent à jour l'état affiché par la barre du haut.
+                Ok(WorkerMsg::LinkOpened) => self.state.link_opened(),
+                Ok(WorkerMsg::LinkOpenFailed) => self.state.link_failed(),
                 Ok(WorkerMsg::Done) => self.state.finish(),
                 // Canal vide pour l'instant : on sortira et on re-sondera à la
                 // prochaine frame.
@@ -109,8 +113,11 @@ impl eframe::App for GuiApp {
                     }
                     ui.separator();
                     // Libellé du backend actif, en lecture seule : le choix se
-                    // fait au lancement (comme le CLI), pas de bascule ici.
-                    ui.label(t(self.state.backend.label()));
+                    // fait au lancement (comme le CLI), pas de bascule ici. Pour
+                    // le J2534, le libellé reflète l'état de connexion réel (non
+                    // connecté tant qu'aucune ouverture n'a réussi) plutôt que
+                    // d'affirmer un appareil branché dès le lancement.
+                    ui.label(t(self.state.backend_label()));
                 });
             });
         });

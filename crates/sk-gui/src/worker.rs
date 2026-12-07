@@ -316,9 +316,15 @@ fn open_link(backend: Backend, sink: &mut GuiSink) -> Option<Box<dyn CanLink>> {
 #[cfg(windows)]
 fn open_j2534(sink: &mut GuiSink) -> Option<Box<dyn CanLink>> {
     match DllPassThru::from_registry(None) {
-        Ok(pt) => Some(Box::new(J2534Link::new(pt))),
+        Ok(pt) => {
+            // Ouverture réussie : l'UI peut afficher « connecté ».
+            sink.link_opened();
+            Some(Box::new(J2534Link::new(pt)))
+        }
         Err(e) => {
+            // Ligne d'erreur lisible, puis état « indisponible » pour la barre.
             sink.push_msg(Msg::LinkOpenError { e: e.to_string() });
+            sink.link_failed();
             None
         }
     }
@@ -329,6 +335,7 @@ fn open_j2534(sink: &mut GuiSink) -> Option<Box<dyn CanLink>> {
 #[cfg(not(windows))]
 fn open_j2534(sink: &mut GuiSink) -> Option<Box<dyn CanLink>> {
     sink.push_msg(Msg::LinkWindowsRequired);
+    sink.link_failed();
     None
 }
 
@@ -361,6 +368,9 @@ mod tests {
             match msg {
                 WorkerMsg::Line(l) => lines.push(l),
                 WorkerMsg::Done => done = true,
+                // run_job (backend simulé) n'émet pas de signal d'ouverture de
+                // boîtier : ceux-ci viennent d'open_j2534, hors de ce chemin.
+                WorkerMsg::LinkOpened | WorkerMsg::LinkOpenFailed => {}
             }
         }
         assert!(done, "run_job doit se terminer par Done");
@@ -385,6 +395,7 @@ mod tests {
             match msg {
                 WorkerMsg::Line(_) => lines += 1,
                 WorkerMsg::Done => done = true,
+                WorkerMsg::LinkOpened | WorkerMsg::LinkOpenFailed => {}
             }
         }
         assert!(done, "le job doit se terminer par Done");

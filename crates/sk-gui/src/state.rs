@@ -28,13 +28,32 @@ pub enum Backend {
 }
 
 impl Backend {
-    /// Le libellé lecture seule affiché dans la barre du haut.
+    /// Le libellé lecture seule affiché dans la barre du haut. Pour le J2534,
+    /// c'est le libellé « nu » (sans état de connexion) ; la barre affiche en
+    /// réalité [`AppState::backend_label`], qui tient compte de la connexion.
     pub fn label(self) -> Msg {
         match self {
             Backend::Mock => Msg::BackendMock,
             Backend::J2534 => Msg::BackendJ2534,
         }
     }
+}
+
+/// État de connexion du boîtier, reflété dans la barre du haut. Le simulateur
+/// n'a pas de notion de connexion (c'est le backend de test) : son libellé est
+/// fixe. Le J2534, lui, ne doit jamais prétendre être connecté tant qu'aucune
+/// ouverture n'a réussi — le worker met cet état à jour (ouverture réussie ou
+/// échec), comme le CLI qui n'annonce « boîtier J2534 » qu'après un open_link
+/// réussi.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LinkState {
+    /// Aucune ouverture n'a encore réussi (état initial, avant tout job).
+    #[default]
+    NotConnected,
+    /// Une ouverture du boîtier a réussi.
+    Connected,
+    /// La dernière tentative d'ouverture a échoué (aucun appareil, DLL KO…).
+    Unavailable,
 }
 
 /// Ce que l'interface demande quand l'utilisateur appuie sur un bouton. Toutes
@@ -101,6 +120,11 @@ pub struct AppState {
     pub lang: Lang,
     /// Backend de transport actif, fixé au lancement (lecture seule côté UI).
     pub backend: Backend,
+    /// État de connexion du boîtier, mis à jour par le worker via le canal
+    /// ([`crate::link::WorkerMsg`]). Reste [`LinkState::NotConnected`] pour le
+    /// simulateur (sans objet), de sorte que le libellé ne puisse jamais
+    /// affirmer une connexion inexistante.
+    pub link_state: LinkState,
     /// Une opération est en cours (boutons désactivés).
     pub running: bool,
     /// Les lignes de journal affichées dans le panneau central.
@@ -117,10 +141,40 @@ impl AppState {
         Self {
             lang,
             backend,
+            link_state: LinkState::NotConnected,
             running: false,
             log: Vec::new(),
             confirm_clear: false,
         }
+    }
+
+    /// Le libellé du backend affiché dans la barre du haut, **reflétant l'état
+    /// de connexion réel**. Le simulateur a un libellé fixe (pas de connexion) ;
+    /// le J2534 affiche « non connecté » tant qu'aucune ouverture n'a réussi,
+    /// puis « connecté » / « indisponible » selon le dernier résultat rapporté
+    /// par le worker. Ne jamais déduire une connexion du seul choix `--j2534`.
+    pub fn backend_label(&self) -> Msg {
+        match self.backend {
+            // Le simulateur garde son libellé nu (voir Backend::label).
+            Backend::Mock => self.backend.label(),
+            Backend::J2534 => match self.link_state {
+                LinkState::NotConnected => Msg::BackendJ2534NotConnected,
+                LinkState::Connected => Msg::BackendJ2534Connected,
+                LinkState::Unavailable => Msg::BackendJ2534Unavailable,
+            },
+        }
+    }
+
+    /// Le worker signale une ouverture de boîtier réussie : on peut afficher
+    /// « connecté ».
+    pub fn link_opened(&mut self) {
+        self.link_state = LinkState::Connected;
+    }
+
+    /// Le worker signale un échec d'ouverture : on affiche « indisponible », et
+    /// surtout on n'affirme pas une connexion qui n'existe pas.
+    pub fn link_failed(&mut self) {
+        self.link_state = LinkState::Unavailable;
     }
 
     /// Bascule la langue et la propage à l'atomique global (lu au rendu, y
@@ -268,6 +322,36 @@ mod tests {
         // Chaque backend a un libellé (pas de panique de rendu) ; les deux
         // libellés diffèrent.
         assert_ne!(Backend::Mock.label(), Backend::J2534.label());
+    }
+
+    #[test]
+    fn link_state_label_cannot_fake_a_connection() {
+        // J2534 au lancement : non connecté. Le libellé ne doit pas affirmer
+        // qu'un appareil est branché avant qu'une ouverture n'ait réussi.
+        let mut s = AppState::new(Lang::En, Backend::J2534);
+        assert_eq!(s.link_state, LinkState::NotConnected);
+        assert_eq!(s.backend_label(), Msg::BackendJ2534NotConnected);
+
+        // Après une ouverture réussie (signal du worker) : connecté.
+        s.link_opened();
+        assert_eq!(s.link_state, LinkState::Connected);
+        assert_eq!(s.backend_label(), Msg::BackendJ2534Connected);
+
+        // Après un échec d'ouverture : indisponible, jamais « connecté ».
+        s.link_failed();
+        assert_eq!(s.link_state, LinkState::Unavailable);
+        assert_eq!(s.backend_label(), Msg::BackendJ2534Unavailable);
+
+        // Le simulateur n'a pas de notion de connexion : libellé fixe, inchangé
+        // par les transitions (qui n'ont de sens que pour le J2534).
+        let mut mock = AppState::new(Lang::En, Backend::Mock);
+        assert_eq!(mock.backend_label(), Msg::BackendMock);
+        mock.link_failed();
+        assert_eq!(
+            mock.backend_label(),
+            Msg::BackendMock,
+            "le simulateur garde son libellé quel que soit l'état de lien"
+        );
     }
 
     #[test]
