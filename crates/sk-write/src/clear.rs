@@ -232,10 +232,28 @@ impl std::error::Error for WriteError {}
 /// [`ClearStatus::Refused`]. Ne panique jamais ; une réponse négative,
 /// tronquée ou absente est captée dans le rapport.
 ///
-/// `client` doit déjà adresser le bon module (canal physique ouvert) et viser
-/// le même calculateur que la garde.
+/// # L'appelant ne choisit pas la cible du bus
+///
+/// Cette primitive **dérive elle-même** l'adressage physique du calculateur à
+/// partir de `module` (`addr::physical(module.bus, module.request,
+/// module.response)`) ; elle n'accepte **pas** de canal pré-construit. Un
+/// appelant (CLI, futur sk-gui…) ne peut donc pas diriger la trame `0x04` vers
+/// un identifiant CAN différent du module dont le périmètre et la garde sont
+/// vérifiés ici. Deux refus, **avant toute lecture ou émission**, verrouillent
+/// l'invariant « la trame d'effacement ne part jamais ailleurs que vers le
+/// calculateur que la garde a vérifié, et jamais vers un module interdit » :
+///
+/// 1. `module` doit être autorisé en écriture (jamais le CIM / antidémarrage /
+///    clés — risque de briquage, docs/SECURITY-ACCESS.md) ;
+/// 2. la garde doit couvrir **ce** module : `backup_id(module)` (étiquette de
+///    lot dérivée du module visé) doit égaler `guard.bundle().manifest.ecu`
+///    (étiquette du lot que la garde a vérifié). Sinon la sauvegarde vérifiée
+///    préalable ne porterait pas sur le calculateur qu'on s'apprête à écrire.
+///
+/// Le lien doit être **ouvert sur `module.bus`** par l'appelant (voir
+/// [`backup_and_clear`], qui l'ouvre avant de déléguer ici).
 pub fn clear_stored_dtcs<L: CanLink + ?Sized>(
-    client: &mut GmlanClient<'_, L>,
+    link: &mut L,
     guard: &mut WriteGuard,
     module: &ModuleInfo,
     now: SystemTime,
@@ -244,11 +262,11 @@ pub fn clear_stored_dtcs<L: CanLink + ?Sized>(
     let ecu = guard.bundle().manifest.ecu;
     let backup = Some(guard.bundle().id());
 
-    // Défense en profondeur : on refuse le hors-périmètre **ici aussi**, dans
-    // la primitive d'émission elle-même — pas seulement dans `backup_and_clear`.
-    // Un appelant direct (futur sk-gui…) ne peut donc pas effacer un module
-    // interdit (CIM) même en fournissant une garde valide. Refus immédiat,
-    // avant toute lecture ou émission sur le bus.
+    // Défense en profondeur (1/2) : on refuse le hors-périmètre **ici aussi**,
+    // dans la primitive d'émission elle-même — pas seulement dans
+    // `backup_and_clear`. Un appelant direct (futur sk-gui…) ne peut donc pas
+    // effacer un module interdit (CIM) même en fournissant une garde valide.
+    // Refus immédiat, avant toute lecture ou émission sur le bus.
     if !write_allowed(module.id) {
         let status = ClearStatus::Refused {
             reason: format!("{} is out of write scope (v1)", module.name),
@@ -265,6 +283,43 @@ pub fn clear_stored_dtcs<L: CanLink + ?Sized>(
             status,
         };
     }
+
+    // Défense en profondeur (2/2) : la garde doit porter sur CE module. On
+    // refuse si l'étiquette de lot du module visé diverge de celle du lot que
+    // la garde a vérifié : sans cela, un appelant pourrait présenter une garde
+    // valide d'un autre calculateur (ECM) tout en visant celui-ci, et la
+    // sauvegarde vérifiée préalable ne couvrirait pas la cible réelle de
+    // l'effacement. Refus immédiat, rien n'est émis.
+    if backup_id(module) != ecu {
+        let status = ClearStatus::Refused {
+            reason: format!(
+                "guard/module mismatch: guard covers ecu {:#04x}, module {} maps to {:#04x}",
+                ecu,
+                module.name,
+                backup_id(module)
+            ),
+        };
+        sink.emit(WriteEvent::Finished(&status));
+        return ClearReport {
+            module: module.name,
+            ecu,
+            backup,
+            faults_before: FaultOutcome::Failed {
+                error: "not read: guard does not cover this module".to_string(),
+            },
+            faults_before_decoded: Vec::new(),
+            status,
+        };
+    }
+
+    // Adressage dérivé **du module contrôlé** (jamais d'un canal fourni par
+    // l'appelant) : la cible de la trame 0x04 ne peut pas diverger du module
+    // dont on vient de vérifier le périmètre et la garde. Identifiants
+    // physiques : voir `addr` (ECM 0x7E0/0x7E8 confirmé T8 TrionicCANLib ;
+    // autres modules TODO(verify-on-car), docs/PHASE-0-RECHERCHE.md).
+    let cfg = sk_gmlan::addr::physical(module.bus, module.request, module.response);
+    let mut client = GmlanClient::new(IsoTpChannel::new(link, cfg));
+    let client = &mut client;
 
     // 1. Lire les DTC actuels (trace de ce qui sera effacé).
     let faults_before = read_faults(client);
@@ -408,8 +463,12 @@ pub fn backup_and_clear<L: CanLink + ?Sized>(
             ecu,
             label: format!("before clear-dtc {}", module.name),
             tool_version: tool_version.to_string(),
+            // Note neutre dérivée des identifiants du canal : bus + paire
+            // tx->rx. Pas de mention de backend en dur (un vrai boîtier J2534
+            // ne doit pas se voir étiqueter « mock » à tort) ; la nature réelle
+            // du transport n'est pas connue à ce niveau.
             connection: Some(format!(
-                "{} 0x{:03X}->0x{:03X} (mock)",
+                "{} 0x{:03X}->0x{:03X}",
                 bus_letter(module),
                 module.request,
                 module.response
@@ -431,16 +490,11 @@ pub fn backup_and_clear<L: CanLink + ?Sized>(
     let mut guard =
         WriteGuard::for_bundle(&bundle.dir, ecu, policy, now).map_err(WriteError::Guard)?;
 
-    // 4. Effacement sous garde.
-    let cfg = sk_gmlan::addr::physical(module.bus, module.request, module.response);
-    let mut client = GmlanClient::new(IsoTpChannel::new(link, cfg));
-    Ok(clear_stored_dtcs(
-        &mut client,
-        &mut guard,
-        module,
-        now,
-        sink,
-    ))
+    // 4. Effacement sous garde. `clear_stored_dtcs` dérive lui-même
+    //    l'adressage physique de `module` (le lien est déjà ouvert sur
+    //    `module.bus` ci-dessus) : l'adresse visée ne peut pas diverger du
+    //    module contrôlé.
+    Ok(clear_stored_dtcs(link, &mut guard, module, now, sink))
 }
 
 fn bus_letter(module: &ModuleInfo) -> char {

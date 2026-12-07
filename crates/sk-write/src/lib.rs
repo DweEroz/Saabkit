@@ -48,11 +48,10 @@ pub use service::{
 mod tests {
     use super::*;
     use sk_coding::guard::{GuardPolicy, WriteGuard};
-    use sk_gmlan::GmlanClient;
     use sk_session::inventory::{self, ModuleId, ModuleInfo};
     use sk_session::FaultOutcome;
     use sk_transport::mock::SimEcu;
-    use sk_transport::{Bus, CanLink, IsoTpChannel, MockLink};
+    use sk_transport::{Bus, CanLink, MockLink};
     use std::path::PathBuf;
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -229,11 +228,8 @@ mod tests {
         // 11 minutes plus tard : l'annonce est refusée (TooOld).
         let before = link.log.len();
         link.open(module.bus).unwrap();
-        let report = {
-            let cfg = sk_gmlan::addr::physical(module.bus, module.request, module.response);
-            let mut client = GmlanClient::new(IsoTpChannel::new(&mut link, cfg));
-            clear_stored_dtcs(&mut client, &mut guard, &module, at(T0 + 660), &mut ())
-        };
+        // `clear_stored_dtcs` dérive l'adressage de `module` lui-même.
+        let report = clear_stored_dtcs(&mut link, &mut guard, &module, at(T0 + 660), &mut ());
         match &report.status {
             ClearStatus::Refused { reason } => assert!(reason.contains("min")),
             other => panic!("expected refusal, got {other}"),
@@ -389,16 +385,73 @@ mod tests {
             .unwrap();
         link.open(module.bus).unwrap();
         let before = link.log.len();
-        let report = {
-            let cfg = sk_gmlan::addr::physical(module.bus, module.request, module.response);
-            let mut client = GmlanClient::new(IsoTpChannel::new(&mut link, cfg));
-            clear_stored_dtcs(&mut client, &mut guard, &cim, at(T0 + 60), &mut ())
-        };
+        // Garde valide (ECM) mais module hors périmètre (CIM) : la primitive
+        // dérive l'adressage du CIM et refuse avant toute émission.
+        let report = clear_stored_dtcs(&mut link, &mut guard, &cim, at(T0 + 60), &mut ());
         assert!(matches!(report.status, ClearStatus::Refused { .. }));
         assert!(!report.status.was_emitted());
         assert!(!link.log[before..]
             .iter()
             .any(|f| f.data.get(1) == Some(&0x04)));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_guard_for_another_module_is_refused_and_emits_nothing() {
+        // Invariant central : la trame 0x04 ne doit jamais partir vers un autre
+        // calculateur que celui que la garde a vérifié. Ici la garde est bâtie
+        // et vérifiée sur l'ECM (lot ecu 0xE8), mais on appelle la primitive en
+        // visant le TCM — un module pourtant **autorisé** en écriture (donc non
+        // écarté par le contrôle de périmètre), d'étiquette de lot 0xE9. La
+        // garde ne couvrant pas le TCM, l'effacement est refusé **avant toute
+        // émission** : aucune trame 0x04 ne part, ni vers l'ECM ni vers le TCM.
+        let root = tmp("guard-other-module");
+        let mut link = MockLink::new().with_ecu(ecm_full());
+        let ecm = ecm_module();
+        let ecu = backup_id(&ecm);
+        {
+            let mut reader = GmlanEcuReader::new(&mut link, ecm.bus, ecm.request, ecm.response);
+            let nb = sk_coding::backup::NewBundle {
+                ecu,
+                label: "ecm backup".into(),
+                tool_version: "test".into(),
+                connection: None,
+                mask_vin: true,
+                jobs: vec![identity_snapshot_job()],
+            };
+            let mut b = sk_coding::backup::Bundle::create(&root, &mut reader, nb, at(T0)).unwrap();
+            b.verify(&mut reader, at(T0)).unwrap();
+        }
+        // Garde valide, bâtie sur le lot de l'ECM.
+        let mut guard =
+            WriteGuard::for_ecu(&root, ecu, GuardPolicy::default(), at(T0 + 60)).unwrap();
+
+        // Cible réelle : le TCM (write_allowed, mais backup_id 0xE9 != 0xE8).
+        let tcm = inventory::saab_93()
+            .into_iter()
+            .find(|m| m.id == ModuleId::Tcm)
+            .unwrap();
+        assert_ne!(backup_id(&tcm), ecu, "test premise: TCM != ECM bundle id");
+
+        link.open(ecm.bus).unwrap();
+        let before = link.log.len();
+        let report = clear_stored_dtcs(&mut link, &mut guard, &tcm, at(T0 + 60), &mut ());
+
+        // Refus structuré, rien émis sur le bus.
+        match &report.status {
+            ClearStatus::Refused { reason } => {
+                assert!(reason.contains("mismatch"), "{reason}");
+            }
+            other => panic!("expected guard/module mismatch refusal, got {other}"),
+        }
+        assert!(!report.status.was_emitted());
+        assert!(!link.log[before..]
+            .iter()
+            .any(|f| f.data.get(1) == Some(&0x04)));
+        // Rien n'a été inscrit comme écriture dans le manifeste du lot.
+        let bundle = sk_coding::backup::Bundle::open(&root.join(report.backup.unwrap())).unwrap();
+        assert!(bundle.manifest.writes.is_empty());
+
         std::fs::remove_dir_all(&root).unwrap();
     }
 
