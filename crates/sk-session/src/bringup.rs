@@ -9,7 +9,7 @@
 //! Ce module **n'émet aucun service nouveau** : il se contente d'orchestrer
 //! les opérations existantes de [`crate::ops`] — [`scan`] (TesterPresent
 //! `0x3E`), [`identify`] (ReadDataByIdentifier `0x1A 0x90`, VIN) et
-//! [`read_dtcs`] (ReadDiagnosticInformation `0xA9 0xFF`). Aucune écriture, pas
+//! [`read_dtcs`] (ReadDiagnosticInformation `0xA9 0x80 0xFF`). Aucune écriture, pas
 //! de `0x27` (accès sécurité), pas d'effacement de défauts : l'effacement reste
 //! la commande séparée `clear-dtc`, sous `--confirm` et garde d'écriture
 //! (CLAUDE.md, docs/SECURITY-ACCESS.md). La garde de lecture seule reste la

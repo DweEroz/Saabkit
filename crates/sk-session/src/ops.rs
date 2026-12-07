@@ -11,7 +11,8 @@
 //! vers le module visé et n'envoie que des services de lecture :
 //! - `scan` : `0x3E` TesterPresent ;
 //! - `identify` : `0x1A 0x90` ReadDataByIdentifier (VIN) ;
-//! - `read_dtcs` : `0xA9 0xFF` ReadDiagnosticInformation.
+//! - `read_dtcs` : `0xA9 0x80 0xFF` ReadDiagnosticInformation (sous-fonction
+//!   `0x80` reportDTCByStatusMask, masque d'état `0xFF`).
 //!
 //! Le canal **fonctionnel** 0x101/0xFE n'est jamais employé pour ces échanges
 //! requête/réponse : il est réservé à la diffusion sans réponse et son filtre
@@ -261,7 +262,7 @@ pub enum FaultOutcome {
     Failed { error: String },
 }
 
-/// Lit les défauts (`0xA9 0xFF`) d'un module et émet [`Event::Dtcs`].
+/// Lit les défauts (`0xA9 0x80 0xFF`) d'un module et émet [`Event::Dtcs`].
 ///
 /// Un NRC (service non géré) n'est pas une erreur fatale : il est capté dans
 /// [`FaultOutcome::Negative`]. Un module muet donne [`FaultOutcome::Failed`].
@@ -476,7 +477,7 @@ mod tests {
     fn read_dtcs_decodes_list_from_ad_hoc_ecu() {
         // L'ECM de saab_93() ne gère pas 0xA9 ; on bâtit un ECU ad hoc (API
         // publique de sk-transport) qui renvoie deux DTC, comme le ferait un
-        // vrai module via 0xA9 0xFF.
+        // vrai module via 0xA9 0x80 0xFF.
         let ecu = SimEcu::new(Bus::P, 0x7E0, 0x7E8, |req| match req.first().copied() {
             Some(0x3E) => vec![vec![0x7E]],
             // E9 80 + 2 DTC : P0101-00 (état 0x09), C0123-04 (état 0x24).

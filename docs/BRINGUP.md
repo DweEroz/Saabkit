@@ -29,7 +29,7 @@ En une passe, `bringup` enchaîne, **sans jamais écrire** :
 2. **identify** — sur chaque module **présent**, lecture du VIN
    (`0x1A 0x90` ReadDataByIdentifier).
 3. **dtc** — sur chaque présent, lecture et décodage des défauts
-   (`0xA9 0xFF` ReadDiagnosticInformation).
+   (`0xA9 0x80 0xFF` ReadDiagnosticInformation).
 4. **obd** — relevé OBD-II de l'ECM (SAE J1979, modes `0x01`/`0x03`/`0x09`) :
    régime, vitesse, température liquide, défauts stockés, VIN.
 
