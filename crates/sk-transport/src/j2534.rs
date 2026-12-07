@@ -364,6 +364,25 @@ impl<P: PassThru> CanLink for J2534Link<P> {
         }
         msg_to_can_frame(&first, bus)
     }
+
+    fn flush_rx(&mut self, bus: Bus) {
+        // Vide le surplus déjà lu d'un lot précédent mais pas encore rendu
+        // (voir le champ `rx_buffer`) : c'est là que survit une trame orpheline
+        // d'un échange ISO-TP avorté.
+        if let Some(q) = self.rx_buffer.get_mut(&bus) {
+            q.clear();
+        }
+        // Draine aussi ce que le pilote J2534 garde en file côté matériel :
+        // sans cela, une trame orpheline encore dans le FIFO ressortirait au
+        // prochain `read_msgs`. Lecture non bloquante (délai nul), résultat
+        // ignoré. N'est exécutée que si le canal du bus est ouvert.
+        // TODO(verify-on-car) : sémantique exacte d'un `PassThruReadMsgs` à
+        // délai nul sur le firmware Chipsoft (retour immédiat attendu, non
+        // prouvé câble en main).
+        if let Some(&channel) = self.channels.get(&bus) {
+            let _ = self.pt.read_msgs(channel, Duration::from_millis(0));
+        }
+    }
 }
 
 impl<P: PassThru> Drop for J2534Link<P> {
@@ -735,6 +754,77 @@ mod tests {
             link.recv(Bus::I, Duration::from_millis(10)).unwrap().id,
             0x64F
         );
+    }
+
+    // ---- Purge du tampon de réception (flush_rx) ----
+
+    #[test]
+    fn flush_rx_empties_pending_software_buffer() {
+        // Un lot multi-trames laisse du surplus dans `rx_buffer` après le 1er
+        // recv ; flush_rx doit le vider pour qu'il ne contamine pas l'échange
+        // suivant.
+        let mut link = J2534Link::new(FakePassThru::new());
+        link.open(Bus::P).unwrap();
+        let channel = link.channels[&Bus::P];
+        for marker in [0x21u8, 0x22, 0x23] {
+            let msg = can_frame_to_msg(
+                &CanFrame {
+                    bus: Bus::P,
+                    id: 0x7E8,
+                    data: vec![marker],
+                },
+                CAN,
+                0,
+            )
+            .unwrap();
+            link.pt.inject(channel, msg);
+        }
+        // 1er recv : rend la 1re trame, met les deux autres en tampon.
+        link.recv(Bus::P, Duration::from_millis(10)).unwrap();
+        assert!(!link.rx_buffer[&Bus::P].is_empty());
+
+        link.flush_rx(Bus::P);
+
+        // Tampon vidé → plus rien à rendre.
+        assert!(matches!(
+            link.recv(Bus::P, Duration::from_millis(1)),
+            Err(Error::Timeout)
+        ));
+    }
+
+    #[test]
+    fn flush_rx_drains_device_fifo() {
+        // Une trame orpheline encore dans le FIFO du pilote (jamais lue) doit
+        // aussi être drainée par flush_rx, sinon elle ressortirait au prochain
+        // read_msgs.
+        let mut link = J2534Link::new(FakePassThru::new());
+        link.open(Bus::P).unwrap();
+        let channel = link.channels[&Bus::P];
+        let msg = can_frame_to_msg(
+            &CanFrame {
+                bus: Bus::P,
+                id: 0x7E8,
+                data: vec![0x21, 0xAA],
+            },
+            CAN,
+            0,
+        )
+        .unwrap();
+        link.pt.inject(channel, msg);
+
+        link.flush_rx(Bus::P);
+
+        assert!(matches!(
+            link.recv(Bus::P, Duration::from_millis(1)),
+            Err(Error::Timeout)
+        ));
+    }
+
+    #[test]
+    fn flush_rx_on_unopened_bus_is_noop() {
+        // flush_rx sur un bus jamais ouvert ne doit pas paniquer.
+        let mut link = J2534Link::new(FakePassThru::new());
+        link.flush_rx(Bus::I);
     }
 
     // ---- Fermeture des ressources au Drop ----

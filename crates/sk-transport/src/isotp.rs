@@ -415,7 +415,15 @@ impl<'a, L: CanLink + ?Sized> IsoTpChannel<'a, L> {
     }
 
     /// Émet `payload` (segmenté si besoin) vers `tx_id`.
+    ///
+    /// Un nouvel échange commence ici : on purge d'abord toute trame orpheline
+    /// laissée sur ce bus par un échange précédent avorté (p. ex. une CF
+    /// résiduelle après une [`IsoTpError::BadSequence`]), avant d'émettre la
+    /// première trame. Sans cette purge, la trame résiduelle ressortirait en
+    /// tête du prochain `recv` et parasiterait un échange pourtant sain
+    /// (p. ex. une [`IsoTpError::Unexpected`] sur une CF inattendue).
     pub fn send(&mut self, payload: &[u8]) -> Result<()> {
+        self.link.flush_rx(self.cfg.bus);
         let ext = self.cfg.ext_addr;
         let pad = self.cfg.params.pad;
 

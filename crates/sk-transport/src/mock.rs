@@ -62,6 +62,10 @@ pub struct SimEcu {
     /// Nombre de FC `WAIT` émises avant la FC `CTS` à la réception d'un FF
     /// (pour exercer le chemin WAIT côté testeur). 0 = jamais.
     wait_frames: u8,
+    /// Si vrai, le module refuse une requête multi-trames : il répond au FF par
+    /// une FC `OVFLW` au lieu d'une `CTS` (pour exercer le chemin Overflow côté
+    /// testeur). Aucun réassemblage n'est alors mis en place.
+    fc_overflow: bool,
     handler: AppHandler,
     rx: Option<RxAssembly>,
     tx_mf: Option<TxMultiFrame>,
@@ -85,6 +89,7 @@ impl SimEcu {
             func_ext: None,
             params: IsoTpParams::default(),
             wait_frames: 0,
+            fc_overflow: false,
             handler: Box::new(handler),
             rx: None,
             tx_mf: None,
@@ -104,6 +109,13 @@ impl SimEcu {
     /// FF (pour tester le chemin WAIT côté testeur).
     pub fn with_wait_frames(mut self, n: u8) -> Self {
         self.wait_frames = n;
+        self
+    }
+
+    /// Fait refuser toute requête multi-trames : le module répond au FF par une
+    /// FC `OVFLW` (pour tester le chemin Overflow côté testeur).
+    pub fn with_fc_overflow(mut self) -> Self {
+        self.fc_overflow = true;
         self
     }
 
@@ -144,21 +156,32 @@ impl SimEcu {
                 for _ in 0..self.wait_frames {
                     out.push(self.frame(encode_fc(FlowStatus::Wait, 0, 0, ext, self.params.pad)));
                 }
-                out.push(self.frame(encode_fc(
-                    FlowStatus::Cts,
-                    self.params.block_size,
-                    self.params.st_min,
-                    ext,
-                    self.params.pad,
-                )));
-                let take = data.len().min(len);
-                self.rx = Some(RxAssembly {
-                    buf: data[..take].to_vec(),
-                    total: len,
-                    next_sn: 1,
-                    ext,
-                    in_block: 0,
-                });
+                if self.fc_overflow {
+                    // Message refusé : FC OVFLW, aucun réassemblage mis en place.
+                    out.push(self.frame(encode_fc(
+                        FlowStatus::Overflow,
+                        0,
+                        0,
+                        ext,
+                        self.params.pad,
+                    )));
+                } else {
+                    out.push(self.frame(encode_fc(
+                        FlowStatus::Cts,
+                        self.params.block_size,
+                        self.params.st_min,
+                        ext,
+                        self.params.pad,
+                    )));
+                    let take = data.len().min(len);
+                    self.rx = Some(RxAssembly {
+                        buf: data[..take].to_vec(),
+                        total: len,
+                        next_sn: 1,
+                        ext,
+                        in_block: 0,
+                    });
+                }
             }
             Pci::Consecutive { sn } => {
                 if let Some(mut asm) = self.rx.take() {
@@ -373,6 +396,16 @@ impl CanLink for MockLink {
             .get_mut(&bus)
             .and_then(|q| q.pop_front())
             .ok_or(Error::Timeout)
+    }
+
+    fn flush_rx(&mut self, bus: Bus) {
+        // La file de réception du bus porte les trames en attente, y compris
+        // une orpheline laissée par un échange avorté : on la vide. Les
+        // calculateurs simulés ne sont pas touchés (ils ne répondront qu'à la
+        // prochaine trame émise).
+        if let Some(q) = self.rx.get_mut(&bus) {
+            q.clear();
+        }
     }
 }
 
@@ -816,14 +849,13 @@ mod tests {
 
     #[test]
     fn send_receives_overflow() {
-        let mut link = MockLink::new();
+        // Le récepteur refuse le message : il répond au FF par une FC OVFLW.
+        // La réponse est produite par le module simulé (et non pré-injectée),
+        // car `send` purge désormais la file de réception à l'ouverture de
+        // l'échange — une FC pré-injectée serait retirée avant l'émission du FF.
+        let ecu = SimEcu::new(Bus::P, 0x7E0, 0x7E8, |_req| Vec::new()).with_fc_overflow();
+        let mut link = MockLink::new().with_ecu(ecu);
         link.open(Bus::P).unwrap();
-        // Le récepteur refuse le message : FC OVFLW en réponse au FF.
-        link.inject(CanFrame {
-            bus: Bus::P,
-            id: 0x7E8,
-            data: encode_fc(FlowStatus::Overflow, 0, 0, None, Some(0x00)),
-        });
         let cfg = IsoTpConfig::normal(Bus::P, 0x7E0, 0x7E8);
         let mut chan = IsoTpChannel::new(&mut link, cfg);
         let payload: Vec<u8> = (0..20).collect();
@@ -833,16 +865,13 @@ mod tests {
 
     #[test]
     fn send_wait_limit_exceeded() {
-        let mut link = MockLink::new();
+        // Le module émet plus de FC WAIT que `max_wait` ne le tolère, en réponse
+        // au FF. Réponse produite par le module simulé (et non pré-injectée),
+        // pour la même raison que `send_receives_overflow` (purge à l'ouverture
+        // de l'échange).
+        let ecu = SimEcu::new(Bus::P, 0x7E0, 0x7E8, |_req| Vec::new()).with_wait_frames(3);
+        let mut link = MockLink::new().with_ecu(ecu);
         link.open(Bus::P).unwrap();
-        // Plus de FC WAIT que `max_wait` ne le tolère.
-        for _ in 0..3 {
-            link.inject(CanFrame {
-                bus: Bus::P,
-                id: 0x7E8,
-                data: encode_fc(FlowStatus::Wait, 0, 0, None, Some(0x00)),
-            });
-        }
         let params = IsoTpParams {
             max_wait: 2,
             ..IsoTpParams::default()
@@ -914,6 +943,98 @@ mod tests {
         let mut chan = IsoTpChannel::new(&mut link, cfg);
         let resp = chan.recv(Duration::from_millis(100)).unwrap();
         assert_eq!(resp, (0..19u8).collect::<Vec<u8>>());
+    }
+
+    #[test]
+    fn aborted_exchange_leaves_no_orphan_for_the_next() {
+        // Reproduit le défaut relevé en revue : un échange multi-trames avorté
+        // laisse une CF orpheline dans la file de réception, qui parasiterait
+        // l'échange suivant. La purge au début de `send` doit l'éliminer.
+        let ecu = SimEcu::new(Bus::P, 0x7E0, 0x7E8, |req| {
+            if req.first() == Some(&0x3E) {
+                vec![vec![0x7E]] // TesterPresent → réponse positive.
+            } else {
+                Vec::new()
+            }
+        });
+        let mut link = MockLink::new().with_ecu(ecu);
+        link.open(Bus::P).unwrap();
+
+        // --- Échange 1 : multi-trames avorté ---
+        // FF valide, CF de séquence cassée (sn=2 au lieu de 1 → BadSequence),
+        // puis une CF supplémentaire (sn=3) qui restera orpheline dans la file
+        // après l'abandon de l'échange.
+        link.inject(CanFrame {
+            bus: Bus::P,
+            id: 0x7E8,
+            data: encode_ff(19, &[0, 1, 2, 3, 4, 5], None).unwrap().0,
+        });
+        link.inject(CanFrame {
+            bus: Bus::P,
+            id: 0x7E8,
+            data: encode_cf(2, &[6, 7, 8, 9, 10, 11, 12], None, Some(0x00)),
+        });
+        link.inject(CanFrame {
+            bus: Bus::P,
+            id: 0x7E8,
+            data: encode_cf(3, &[13, 14, 15, 16, 17, 18], None, Some(0x00)),
+        });
+        {
+            let cfg = IsoTpConfig::normal(Bus::P, 0x7E0, 0x7E8);
+            let mut chan = IsoTpChannel::new(&mut link, cfg);
+            let err = chan.recv(Duration::from_millis(100)).unwrap_err();
+            assert!(matches!(
+                err,
+                Error::IsoTp(IsoTpError::BadSequence {
+                    expected: 1,
+                    got: 2
+                })
+            ));
+        }
+        // La CF orpheline (sn=3) reste en file : sans purge, elle ressortirait
+        // en tête du prochain `recv`.
+
+        // --- Échange 2 : TesterPresent, doit se dérouler proprement ---
+        let cfg = IsoTpConfig::normal(Bus::P, 0x7E0, 0x7E8);
+        let mut chan = IsoTpChannel::new(&mut link, cfg);
+        chan.send(&[0x3E]).unwrap();
+        let resp = chan.recv(Duration::from_millis(100)).unwrap();
+        // Sans la purge, `recv` rendrait d'abord la CF orpheline et
+        // `parse_frame` donnerait Unexpected(Consecutive). Avec la purge,
+        // l'échange ne voit que la réponse légitime 0x7E.
+        assert_eq!(resp, vec![0x7E]);
+    }
+
+    #[test]
+    fn flush_rx_discards_buffered_frames_on_that_bus_only() {
+        // Vérifie directement le contrat de `flush_rx` : il vide la file du bus
+        // visé sans toucher à l'autre bus.
+        let mut link = MockLink::new();
+        link.open(Bus::P).unwrap();
+        link.open(Bus::I).unwrap();
+        link.inject(CanFrame {
+            bus: Bus::P,
+            id: 0x7E8,
+            data: encode_cf(3, &[1, 2, 3, 4, 5, 6, 7], None, Some(0x00)),
+        });
+        link.inject(CanFrame {
+            bus: Bus::I,
+            id: 0x64F,
+            data: vec![0x01, 0x7E],
+        });
+
+        link.flush_rx(Bus::P);
+
+        // P-bus purgé → plus rien à lire.
+        assert!(matches!(
+            link.recv(Bus::P, Duration::from_millis(1)),
+            Err(Error::Timeout)
+        ));
+        // I-bus intact.
+        assert_eq!(
+            link.recv(Bus::I, Duration::from_millis(1)).unwrap().id,
+            0x64F
+        );
     }
 
     #[test]

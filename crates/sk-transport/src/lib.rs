@@ -142,4 +142,19 @@ pub trait CanLink {
     fn send(&mut self, frame: &CanFrame) -> Result<()>;
     /// Attend la prochaine trame reçue sur `bus`, jusqu'à `timeout`.
     fn recv(&mut self, bus: Bus, timeout: Duration) -> Result<CanFrame>;
+    /// Purge, sans les rendre, les trames déjà reçues et mises en tampon pour
+    /// `bus`.
+    ///
+    /// Appelée au tout début d'un nouvel échange ISO-TP (voir
+    /// [`isotp::IsoTpChannel::send`]) pour qu'une trame orpheline laissée par un
+    /// échange précédent avorté — p. ex. une CF résiduelle après une
+    /// [`IsoTpError::BadSequence`] — ne ressorte pas en tête du prochain `recv`
+    /// et ne parasite pas un échange pourtant sain.
+    ///
+    /// Implémentation par défaut : no-op. Un backend qui ne tamponne rien
+    /// (ni file logicielle, ni FIFO matériel observable) n'a rien à purger ;
+    /// les backends qui tamponnent ([`MockLink`], [`J2534Link`]) la redéfinissent.
+    fn flush_rx(&mut self, bus: Bus) {
+        let _ = bus;
+    }
 }
