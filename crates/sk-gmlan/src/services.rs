@@ -400,6 +400,23 @@ mod tests {
             parse_read_pids(&[0x62, 0x99, 0x99, 0x01], &[(0x1234, Some(1))]),
             Err(GmlanError::Malformed(Malformed::PidMismatch { .. }))
         ));
+
+        // Valeur tronquée : spec Some(2) mais un seul octet de valeur après le
+        // PID → TooShort sur le champ PidValue.
+        assert!(matches!(
+            parse_read_pids(&[0x62, 0x12, 0x34, 0xAA], &[(0x1234, Some(2))]),
+            Err(GmlanError::Malformed(Malformed::TooShort {
+                field: Field::PidValue,
+                len: 1,
+                min: 2,
+            }))
+        ));
+
+        // Octets en trop après le dernier PID à longueur connue → TrailingBytes.
+        assert!(matches!(
+            parse_read_pids(&[0x62, 0x12, 0x34, 0xAA, 0xBB, 0xCC], &[(0x1234, Some(2))]),
+            Err(GmlanError::Malformed(Malformed::TrailingBytes { len: 1 }))
+        ));
     }
 
     #[test]

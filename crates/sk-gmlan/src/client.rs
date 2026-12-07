@@ -51,20 +51,66 @@ impl<'a, L: CanLink + ?Sized> GmlanClient<'a, L> {
         &self.channel
     }
 
-    /// Envoie une requête sans attendre de réponse (diffusion fonctionnelle,
-    /// p. ex. TesterPresent sur 0x101 + 0xFE).
-    pub fn send_only(&mut self, req: &[u8]) -> Result<()> {
+    /// Barrière anti-diffusion : **unique point d'émission** du client.
+    ///
+    /// Tout octet partant vers un calculateur passe ici (appelé par
+    /// [`Self::send_only`] et [`Self::request`], qui sont eux-mêmes la seule
+    /// voie des méthodes typées). C'est donc le chokepoint qui ne peut pas
+    /// être contourné : y placer la garde la rend étanche, là où une garde
+    /// dans une méthode typée isolée (p. ex.
+    /// [`Self::initiate_diagnostic_operation`]) peut être court-circuitée par
+    /// un appel bas niveau `request(&[0x10, 0x03])` / `send_only(&[0x10,
+    /// 0x02])`.
+    ///
+    /// Règle, et **seulement** celle-ci : si le canal est **fonctionnel**
+    /// (diffusion, `tx_id == `[`crate::addr::FUNCTIONAL_REQUEST`] = 0x101) et
+    /// que la charge utile est un `0x10` InitiateDiagnosticOperation dont
+    /// l'octet de niveau n'est pas diffusable
+    /// ([`services::diag_level_broadcast_safe`] faux, c.-à-d. tout sauf 0x04),
+    /// l'émission est refusée par [`GmlanError::BroadcastUnsafe`] **sans
+    /// qu'aucune trame ne parte** : diffuser un niveau désactivant couperait
+    /// le trafic normal ou les DTC de tous les modules du bus à la fois.
+    ///
+    /// Hors de ce cas précis, rien n'est retenu : les lectures et les autres
+    /// services restent permis en diffusion, et l'adressage **physique**
+    /// (identifiant propre à un module) reste permis pour tout niveau.
+    fn send_raw(&mut self, req: &[u8]) -> Result<()> {
+        // Fonctionnel GMLAN = diffusion sur 0x101 (docs/PHASE-0 ;
+        // cf. crate::addr::FUNCTIONAL_REQUEST). On refuse avant tout envoi un
+        // 0x10 dont l'octet de niveau n'est pas diffusable.
+        let on_functional = self.channel.config().tx_id == crate::addr::FUNCTIONAL_REQUEST;
+        match *req {
+            [crate::sid::INITIATE_DIAGNOSTIC_OPERATION, level, ..]
+                if on_functional && !services::diag_level_broadcast_safe(level) =>
+            {
+                return Err(GmlanError::BroadcastUnsafe {
+                    sid: crate::sid::INITIATE_DIAGNOSTIC_OPERATION,
+                    level,
+                });
+            }
+            _ => {}
+        }
         self.channel.send(req)?;
         Ok(())
     }
 
+    /// Envoie une requête sans attendre de réponse (diffusion fonctionnelle,
+    /// p. ex. TesterPresent sur 0x101 + 0xFE).
+    ///
+    /// Passe par la barrière anti-diffusion [`Self::send_raw`].
+    pub fn send_only(&mut self, req: &[u8]) -> Result<()> {
+        self.send_raw(req)
+    }
+
     /// Envoie une requête et retourne la réponse finale brute (positive, ou
     /// négative autre que `0x78`). Absorbe les `7F <sid> 78`.
+    ///
+    /// L'émission passe par la barrière anti-diffusion [`Self::send_raw`].
     pub fn request(&mut self, req: &[u8]) -> Result<Vec<u8>> {
         let req_sid = *req
             .first()
             .ok_or(GmlanError::Malformed(Malformed::EmptyRequest))?;
-        self.channel.send(req)?;
+        self.send_raw(req)?;
         let mut pending = 0usize;
         let mut timeout = self.p2;
         loop {
@@ -145,17 +191,13 @@ impl<'a, L: CanLink + ?Sized> GmlanClient<'a, L> {
     /// **sans qu'aucune trame ne soit émise**, car le diffuser couperait le
     /// trafic normal de tous les modules à la fois. Un adressage **physique**
     /// (identifiant propre à un calculateur) reste permis pour tout niveau.
+    ///
+    /// Ce refus n'est **pas** appliqué ici mais dans la barrière
+    /// anti-diffusion [`Self::send_raw`], traversée par `request` : c'est le
+    /// chokepoint qui le rend étanche (un appel bas niveau `request(&[0x10,
+    /// 0x03])` est refusé de la même façon). Ne pas dupliquer la garde ici
+    /// évite deux sources de vérité qui pourraient diverger.
     pub fn initiate_diagnostic_operation(&mut self, level: u8) -> Result<()> {
-        // L'adressage fonctionnel GMLAN diffuse sur 0x101 (docs/PHASE-0 ;
-        // cf. crate::addr::FUNCTIONAL_REQUEST). On refuse avant tout envoi.
-        if self.channel.config().tx_id == crate::addr::FUNCTIONAL_REQUEST
-            && !services::diag_level_broadcast_safe(level)
-        {
-            return Err(GmlanError::BroadcastUnsafe {
-                sid: crate::sid::INITIATE_DIAGNOSTIC_OPERATION,
-                level,
-            });
-        }
         let r = self.request(&services::request_initiate_diagnostic_operation(level))?;
         services::parse_initiate_diagnostic_operation(&r)
     }
@@ -410,6 +452,64 @@ mod tests {
         }
         // La requête 10 03 a bien été émise (trame USDT simple : PCI 0x02,
         // puis 10 03) vers l'identifiant physique de l'ECM (0x7E0).
+        assert!(link.log.iter().any(|f| f.id == addr::ECM_REQUEST
+            && f.data.first() == Some(&0x02)
+            && f.data.get(1) == Some(&0x10)
+            && f.data.get(2) == Some(&0x03)));
+    }
+
+    #[test]
+    fn low_level_request_broadcast_disable_is_refused_without_sending() {
+        // Contournement tenté : on vise directement `request`/`send_only`
+        // avec un 0x10 désactivant sur le canal fonctionnel, sans passer par
+        // la méthode typée. La barrière send_raw doit quand même refuser.
+        let mut link = open_ecm();
+        {
+            let chan = IsoTpChannel::new(&mut link, addr::functional(Bus::P, addr::ECM_RESPONSE));
+            let mut client = GmlanClient::new(chan);
+            // request(&[0x10, 0x03]) : enableDTCsAndDisableNormalCommunication.
+            match client.request(&[0x10, 0x03]).unwrap_err() {
+                GmlanError::BroadcastUnsafe { sid, level } => {
+                    assert_eq!(sid, 0x10);
+                    assert_eq!(level, 0x03);
+                }
+                e => panic!("{e:?}"),
+            }
+            // send_only(&[0x10, 0x02]) : disableAllDTCs.
+            assert!(matches!(
+                client.send_only(&[0x10, 0x02]),
+                Err(GmlanError::BroadcastUnsafe { level: 0x02, .. })
+            ));
+        }
+        // Preuve « sans émettre » : rien n'est parti vers 0x101 par aucune
+        // des deux voies bas niveau.
+        assert!(!link.log.iter().any(|f| f.id == addr::FUNCTIONAL_REQUEST));
+    }
+
+    #[test]
+    fn low_level_physical_disable_is_allowed() {
+        // ECM physique qui accuse `50 <niveau>` tout 0x10.
+        let ecu = SimEcu::new(
+            Bus::P,
+            addr::ECM_REQUEST,
+            addr::ECM_RESPONSE,
+            |req| match req.first().copied() {
+                Some(0x10) => vec![vec![0x50, req.get(1).copied().unwrap_or(0)]],
+                Some(sid) => vec![vec![0x7F, sid, 0x11]],
+                None => Vec::new(),
+            },
+        );
+        let mut link = MockLink::new().with_ecu(ecu);
+        link.open(Bus::P).unwrap();
+        {
+            // Canal physique : la barrière ne s'applique pas, l'appel bas
+            // niveau 0x10 désactivant passe et émet.
+            let chan = IsoTpChannel::new(&mut link, addr::ecm(Bus::P));
+            let mut client = GmlanClient::new(chan);
+            let resp = client.request(&[0x10, 0x03]).unwrap();
+            assert_eq!(resp, vec![0x50, 0x03]);
+        }
+        // La requête 10 03 est bien partie vers l'identifiant physique.
         assert!(link.log.iter().any(|f| f.id == addr::ECM_REQUEST
             && f.data.first() == Some(&0x02)
             && f.data.get(1) == Some(&0x10)
