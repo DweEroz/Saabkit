@@ -11,13 +11,27 @@
 //! - [`client`] : [`GmlanClient`] au-dessus d'un [`sk_transport::IsoTpChannel`],
 //!   avec gestion de `7F <sid> 78` (requestCorrectlyReceived-ResponsePending).
 //!
-//! # Périmètre : lecture seule (CLAUDE.md, « garde lecture seule »)
+//! # Périmètre : lectures et contrôle de session, aucune écriture persistante
 //!
-//! Ce module n'implémente **que** des lectures et du contrôle de session sans
-//! effet persistant : `3E`, `1A`, `A9`, `AA`, `22`, `10`, `20`. Aucune
-//! écriture (`3B`, `AE`, `04`, `27`, `34`, `36`…) n'y figure : ces services
-//! sont retenus par la garde de lecture seule et seront ajoutés ailleurs,
-//! sous `WriteGuard`.
+//! Ce module n'implémente **aucune écriture** (`3B`, `AE`, `04`, `27`, `34`,
+//! `36`…) : ces services sont retenus par la garde de lecture seule et seront
+//! ajoutés ailleurs, sous `WriteGuard`. Il contient deux familles de services,
+//! à ne pas confondre (« lecture seule » serait inexact pour la seconde) :
+//!
+//! - **Lectures pures**, sans effet sur l'état du bus : `3E` (TesterPresent),
+//!   `1A`, `22`, `A9`, `AA`.
+//! - **Contrôle de session** à effet bus **temporaire et réversible** (rien de
+//!   persistant en mémoire) : `10` InitiateDiagnosticOperation et `20`
+//!   ReturnToNormalMode. Attention : certains niveaux de `10` ne sont **pas**
+//!   des lectures — `DISABLE_ALL_DTCS` (0x02) et
+//!   `ENABLE_DTCS_AND_DISABLE_NORMAL_COMMUNICATION` (0x03) ont un effet temps
+//!   réel sur le bus (les modules visés cessent d'émettre leur trafic normal),
+//!   annulé par `20` ou le cycle de contact. Pour cette raison,
+//!   [`GmlanClient::initiate_diagnostic_operation`] **refuse** de diffuser un
+//!   tel niveau sur l'adresse fonctionnelle (0x101) : seul un niveau sûr en
+//!   diffusion (réveil des liens) y est permis ; un niveau désactivant exige
+//!   un adressage physique. Voir [`services::diag_operation`] et
+//!   [`services::diag_level_broadcast_safe`].
 //!
 //! # Adressage GMLAN
 //!
@@ -163,6 +177,10 @@ pub enum GmlanError {
     Malformed(Malformed),
     /// Trop de `7F <sid> 78` successifs (responsePending).
     TooManyPending,
+    /// A session-control level with a bus-wide, real-time side effect (e.g.
+    /// disabling normal communication) was requested on the functional
+    /// (broadcast) address. Refused before any frame is sent on the bus.
+    BroadcastUnsafe { sid: u8, level: u8 },
 }
 
 /// Champ concerné par une réponse trop courte ([`Malformed::TooShort`]).
@@ -295,6 +313,10 @@ impl fmt::Display for GmlanError {
             GmlanError::TooManyPending => {
                 write!(f, "too many 0x78 responses (responsePending)")
             }
+            GmlanError::BroadcastUnsafe { sid, level } => write!(
+                f,
+                "refused: service {sid:#04x} level {level:#04x} is not safe to broadcast on the functional address"
+            ),
         }
     }
 }

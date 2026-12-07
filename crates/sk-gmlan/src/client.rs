@@ -131,8 +131,31 @@ impl<'a, L: CanLink + ?Sized> GmlanClient<'a, L> {
         services::parse_read_dpid(&r)
     }
 
-    /// 0x10 InitiateDiagnosticOperation (contrôle de session, lecture seule).
+    /// 0x10 InitiateDiagnosticOperation (contrôle de session).
+    ///
+    /// Ce service n'est **pas** une lecture pure : les niveaux
+    /// [`services::diag_operation::DISABLE_ALL_DTCS`] (0x02) et
+    /// [`services::diag_operation::ENABLE_DTCS_AND_DISABLE_NORMAL_COMMUNICATION`]
+    /// (0x03) ont un effet temps réel, temporaire et réversible, sur le bus.
+    ///
+    /// Garde-fou : sur l'adresse **fonctionnelle** (diffusion,
+    /// [`crate::addr::FUNCTIONAL_REQUEST`] = 0x101), seul un niveau sûr en
+    /// diffusion ([`services::diag_level_broadcast_safe`]) est permis ; un
+    /// niveau désactivant est refusé par [`GmlanError::BroadcastUnsafe`]
+    /// **sans qu'aucune trame ne soit émise**, car le diffuser couperait le
+    /// trafic normal de tous les modules à la fois. Un adressage **physique**
+    /// (identifiant propre à un calculateur) reste permis pour tout niveau.
     pub fn initiate_diagnostic_operation(&mut self, level: u8) -> Result<()> {
+        // L'adressage fonctionnel GMLAN diffuse sur 0x101 (docs/PHASE-0 ;
+        // cf. crate::addr::FUNCTIONAL_REQUEST). On refuse avant tout envoi.
+        if self.channel.config().tx_id == crate::addr::FUNCTIONAL_REQUEST
+            && !services::diag_level_broadcast_safe(level)
+        {
+            return Err(GmlanError::BroadcastUnsafe {
+                sid: crate::sid::INITIATE_DIAGNOSTIC_OPERATION,
+                level,
+            });
+        }
         let r = self.request(&services::request_initiate_diagnostic_operation(level))?;
         services::parse_initiate_diagnostic_operation(&r)
     }
@@ -326,6 +349,71 @@ mod tests {
             .initiate_diagnostic_operation(services::diag_operation::DISABLE_ALL_DTCS)
             .unwrap();
         client.return_to_normal_mode().unwrap();
+    }
+
+    #[test]
+    fn initiate_diag_broadcast_disable_is_refused_without_sending() {
+        let mut link = open_ecm();
+        {
+            // Canal fonctionnel (diffusion 0x101 + adresse étendue 0xFE).
+            let chan = IsoTpChannel::new(&mut link, addr::functional(Bus::P, addr::ECM_RESPONSE));
+            let mut client = GmlanClient::new(chan);
+            // 0x03 enableDTCsAndDisableNormalCommunication : coupe le trafic
+            // normal. Diffusé, il couperait tous les modules → refusé.
+            match client
+                .initiate_diagnostic_operation(
+                    services::diag_operation::ENABLE_DTCS_AND_DISABLE_NORMAL_COMMUNICATION,
+                )
+                .unwrap_err()
+            {
+                GmlanError::BroadcastUnsafe { sid, level } => {
+                    assert_eq!(sid, 0x10);
+                    assert_eq!(level, 0x03);
+                }
+                e => panic!("{e:?}"),
+            }
+            // 0x02 disableAllDTCs : également refusé en diffusion.
+            assert!(matches!(
+                client.initiate_diagnostic_operation(services::diag_operation::DISABLE_ALL_DTCS),
+                Err(GmlanError::BroadcastUnsafe { level: 0x02, .. })
+            ));
+        }
+        // Preuve « sans émettre de trame » : rien n'est parti vers 0x101.
+        assert!(!link.log.iter().any(|f| f.id == addr::FUNCTIONAL_REQUEST));
+    }
+
+    #[test]
+    fn initiate_diag_physical_disable_is_allowed() {
+        // ECM physique qui accuse `50 <niveau>` tout 0x10.
+        let ecu = SimEcu::new(
+            Bus::P,
+            addr::ECM_REQUEST,
+            addr::ECM_RESPONSE,
+            |req| match req.first().copied() {
+                Some(0x10) => vec![vec![0x50, req.get(1).copied().unwrap_or(0)]],
+                Some(sid) => vec![vec![0x7F, sid, 0x11]],
+                None => Vec::new(),
+            },
+        );
+        let mut link = MockLink::new().with_ecu(ecu);
+        link.open(Bus::P).unwrap();
+        {
+            // Canal physique (identifiant propre à l'ECM, pas de diffusion).
+            let chan = IsoTpChannel::new(&mut link, addr::ecm(Bus::P));
+            let mut client = GmlanClient::new(chan);
+            // Même niveau 0x03 : permis en adressage physique, et exécuté.
+            client
+                .initiate_diagnostic_operation(
+                    services::diag_operation::ENABLE_DTCS_AND_DISABLE_NORMAL_COMMUNICATION,
+                )
+                .unwrap();
+        }
+        // La requête 10 03 a bien été émise (trame USDT simple : PCI 0x02,
+        // puis 10 03) vers l'identifiant physique de l'ECM (0x7E0).
+        assert!(link.log.iter().any(|f| f.id == addr::ECM_REQUEST
+            && f.data.first() == Some(&0x02)
+            && f.data.get(1) == Some(&0x10)
+            && f.data.get(2) == Some(&0x03)));
     }
 
     #[test]

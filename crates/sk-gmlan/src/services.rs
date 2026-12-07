@@ -265,14 +265,16 @@ pub fn parse_read_dpid(resp: &[u8]) -> Result<Vec<u8>> {
 }
 
 // ---------------------------------------------------------------------------
-// 0x10 InitiateDiagnosticOperation  (contrôle de session, lecture seule)
+// 0x10 InitiateDiagnosticOperation  (contrôle de session, effet bus temporaire)
 // ---------------------------------------------------------------------------
 
 /// Niveaux de `0x10` InitiateDiagnosticOperation.
 ///
 /// `TODO(verify-on-car)` : valeurs issues de la liste Scapy `gm/gmlan.py`
-/// (faits seulement). Ces niveaux influent sur l'émission des messages
-/// normaux / des DTC ; ils n'écrivent rien de persistant.
+/// (faits seulement). Ces niveaux n'écrivent rien de persistant, mais ce ne
+/// sont **pas** des lectures : ils influent, de façon temporaire et réversible
+/// (annulée par `20` ou le cycle de contact), sur l'émission des messages
+/// normaux et des DTC des modules visés.
 pub mod diag_operation {
     /// Désactiver tous les DTC.
     pub const DISABLE_ALL_DTCS: u8 = 0x02;
@@ -280,6 +282,24 @@ pub mod diag_operation {
     pub const ENABLE_DTCS_AND_DISABLE_NORMAL_COMMUNICATION: u8 = 0x03;
     /// Réveiller les liens (wake up links).
     pub const WAKE_UP_LINKS: u8 = 0x04;
+}
+
+/// Vrai si `level` est sûr à **diffuser** sur l'adresse fonctionnelle GMLAN
+/// (0x101, [`crate::addr::FUNCTIONAL_REQUEST`]) : il ne coupe pas le trafic
+/// normal et ne désactive pas les DTC sur l'ensemble des modules du bus.
+///
+/// Liste d'autorisation (allowlist), posture défensive : seul
+/// [`diag_operation::WAKE_UP_LINKS`] (0x04, réveil des liens — réversible, sans
+/// coupure de communication) est considéré sûr en diffusion.
+/// [`diag_operation::DISABLE_ALL_DTCS`] (0x02) et
+/// [`diag_operation::ENABLE_DTCS_AND_DISABLE_NORMAL_COMMUNICATION`] (0x03) ont
+/// un effet temps réel sur le bus et ne doivent pas être diffusés ; tout niveau
+/// inconnu est refusé en diffusion par défaut.
+///
+/// Source des niveaux : liste Scapy `gm/gmlan.py` (faits seulement). Le
+/// caractère diffusable de chaque niveau reste `TODO(verify-on-car)`.
+pub fn diag_level_broadcast_safe(level: u8) -> bool {
+    matches!(level, diag_operation::WAKE_UP_LINKS)
 }
 
 /// Requête `10 <niveau>`. Réponse positive : `50 …`.
@@ -292,7 +312,7 @@ pub fn parse_initiate_diagnostic_operation(resp: &[u8]) -> Result<()> {
 }
 
 // ---------------------------------------------------------------------------
-// 0x20 ReturnToNormalMode  (lecture seule : annule un mode de diagnostic)
+// 0x20 ReturnToNormalMode  (annule un mode de diagnostic ; effet bus réversible)
 // ---------------------------------------------------------------------------
 
 /// Requête `20` (sans paramètre). Réponse positive : `60`.
@@ -447,5 +467,18 @@ mod tests {
             parse_return_to_normal_mode(&[0x7F, 0x20, 0x22]),
             Err(GmlanError::Negative { .. })
         ));
+    }
+
+    #[test]
+    fn diag_level_broadcast_classification() {
+        // Seul le réveil des liens est sûr en diffusion.
+        assert!(diag_level_broadcast_safe(diag_operation::WAKE_UP_LINKS));
+        // Désactivations : jamais en diffusion.
+        assert!(!diag_level_broadcast_safe(diag_operation::DISABLE_ALL_DTCS));
+        assert!(!diag_level_broadcast_safe(
+            diag_operation::ENABLE_DTCS_AND_DISABLE_NORMAL_COMMUNICATION
+        ));
+        // Niveau inconnu : refusé en diffusion par défaut (allowlist).
+        assert!(!diag_level_broadcast_safe(0x55));
     }
 }
