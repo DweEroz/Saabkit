@@ -161,6 +161,11 @@ fn probe<L: CanLink + ?Sized>(link: &mut L, module: &ModuleInfo) -> Presence {
         Ok(()) => Presence::Present,
         // Le module a répondu, même négativement : il existe.
         Err(GmlanError::Negative { .. }) => Presence::Present,
+        // `max_pending` responsePending (`7F 3E 78`) consécutifs : le module a
+        // bien émis des trames, il est donc présent (cf. commentaire ci-dessus
+        // « recevoir un 0x78 prouve déjà la présence »). On ne martèle pas, on
+        // conclut à la présence sans boucler davantage.
+        Err(GmlanError::TooManyPending) => Presence::Present,
         // Aucune trame reçue : muet, donc absent.
         Err(GmlanError::Transport(TransportError::Timeout)) => Presence::Absent,
         Err(e) => Presence::Error(e.to_string()),
@@ -529,6 +534,66 @@ mod tests {
         let module = &inventory::saab_93()[0];
         let report = read_dtcs(&mut link, module, &mut ());
         assert!(matches!(report.outcome, FaultOutcome::Failed { .. }));
+    }
+
+    #[test]
+    fn probe_classifies_nrc_to_tester_present_as_present() {
+        // Un module qui refuse TesterPresent par un NRC (`7F 3E 11`
+        // serviceNotSupported) a bel et bien répondu : il est présent, pas en
+        // erreur (branche Presence::Present sur GmlanError::Negative).
+        let ecu = SimEcu::new(Bus::P, 0x7E0, 0x7E8, |req| match req.first().copied() {
+            Some(0x3E) => vec![vec![0x7F, 0x3E, 0x11]],
+            Some(sid) => vec![vec![0x7F, sid, 0x11]],
+            None => Vec::new(),
+        });
+        let mut link = MockLink::new().with_ecu(ecu);
+        let module = &inventory::saab_93()[0]; // ECM 0x7E0/0x7E8 (P)
+        assert_eq!(probe(&mut link, module), Presence::Present);
+    }
+
+    #[test]
+    fn probe_classifies_response_pending_only_as_present() {
+        // Verrouille le correctif : un module qui ne répond que par des
+        // responsePending (`7F 3E 78`) jusqu'à épuisement de `max_pending`
+        // (fixé à 3 dans `probe`) provoque GmlanError::TooManyPending, désormais
+        // classé Présent (il a émis des trames) et non Error. On met en file
+        // plus de `7F 3E 78` que la tolérance pour forcer le dépassement.
+        let ecu = SimEcu::new(Bus::P, 0x7E0, 0x7E8, |req| match req.first().copied() {
+            Some(0x3E) => vec![
+                vec![0x7F, 0x3E, 0x78],
+                vec![0x7F, 0x3E, 0x78],
+                vec![0x7F, 0x3E, 0x78],
+                vec![0x7F, 0x3E, 0x78],
+                vec![0x7F, 0x3E, 0x78],
+            ],
+            Some(sid) => vec![vec![0x7F, sid, 0x11]],
+            None => Vec::new(),
+        });
+        let mut link = MockLink::new().with_ecu(ecu);
+        let module = &inventory::saab_93()[0]; // ECM 0x7E0/0x7E8 (P)
+        assert_eq!(probe(&mut link, module), Presence::Present);
+    }
+
+    #[test]
+    fn identify_present_module_refusing_vin_did_is_reported_not_panicked() {
+        // Module présent (répond à TesterPresent) mais qui refuse le DID VIN par
+        // un NRC (`7F 1A 11`) : vin reste None, `error` est renseigné, aucune
+        // panique. Branche distincte du timeout d'un module muet déjà couverte.
+        let ecu = SimEcu::new(Bus::P, 0x7E0, 0x7E8, |req| match req.first().copied() {
+            Some(0x3E) => vec![vec![0x7E]],
+            Some(0x1A) => vec![vec![0x7F, 0x1A, 0x11]],
+            Some(sid) => vec![vec![0x7F, sid, 0x11]],
+            None => Vec::new(),
+        });
+        let mut link = MockLink::new().with_ecu(ecu);
+        let module = &inventory::saab_93()[0]; // ECM 0x7E0/0x7E8 (P)
+
+        let mut sink = Collector::default();
+        let id = identify(&mut link, module, &mut sink);
+        assert_eq!(sink.identified, 1);
+        assert!(id.vin.is_none());
+        assert!(id.vin_ascii.is_none());
+        assert!(id.error.is_some()); // NRC capté, pas une panique
     }
 
     #[test]
