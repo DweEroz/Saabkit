@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! `saabkit` : interface en ligne de commande des opérations de **lecture
-//! seule** de la phase 2 (`scan`, `identify`, `dtc`), au-dessus de
-//! `sk-session`, contre le backend **simulé** (`sk_transport::MockLink`).
+//! seule** de la phase 2 (`scan`, `identify`, `dtc`, `obd`, et la mise en
+//! route `bringup` qui les enchaîne), au-dessus de `sk-session`, contre le
+//! backend **simulé** (`sk_transport::MockLink`). La seule commande d'écriture
+//! est `clear-dtc`, sous `--confirm` et garde.
 //!
 //! Le binaire n'est qu'analyse d'arguments, i18n (catalogue FR/EN de
 //! `messages.rs`) et affichage ; toute la logique de diagnostic vit dans les
@@ -34,7 +36,7 @@ use sink::{CliSink, CliWriteSink};
 use sk_coding::backup::DEFAULT_DIR;
 use sk_coding::guard::GuardPolicy;
 use sk_obd::services::pid;
-use sk_obd::{addr, CurrentData, ObdClient, PidValue};
+use sk_obd::{addr, CurrentData, DtcList, ObdClient, PidValue};
 use sk_session::inventory::{self, ModuleInfo};
 use sk_session::{identify, read_dtcs, scan, DtcReport, ModuleIdentity, ScanReport};
 use sk_transport::{Bus, CanLink, IsoTpChannel, MockLink};
@@ -63,6 +65,9 @@ enum Cmd {
     Dtc,
     /// `obd` : lectures OBD-II de l'ECM (régime, vitesse, température, DTC, VIN).
     Obd,
+    /// `bringup` : séquence de mise en route lecture seule d'un bloc (scan +
+    /// identify + dtc des présents, puis relevé OBD-II de l'ECM).
+    BringUp,
     /// `clear-dtc [MODULE]` : efface les défauts du module (ECM par défaut).
     /// **Écriture** : effective seulement avec `--confirm`.
     ClearDtc(Option<String>),
@@ -226,6 +231,10 @@ fn parse(args: &[String]) -> Result<Parsed, Msg> {
             too_many(&positionals, 1, "obd")?;
             Cmd::Obd
         }
+        Some("bringup") => {
+            too_many(&positionals, 1, "bringup")?;
+            Cmd::BringUp
+        }
         Some("clear-dtc") => {
             too_many(&positionals, 2, "clear-dtc")?;
             Cmd::ClearDtc(positionals.get(1).cloned())
@@ -295,6 +304,7 @@ fn run(p: Parsed) -> AnyResult<ExitCode> {
         }
         Cmd::Dtc => run_dtc(p.backend, p.json).map(|()| ExitCode::SUCCESS),
         Cmd::Obd => run_obd(p.backend, p.json).map(|()| ExitCode::SUCCESS),
+        Cmd::BringUp => run_bringup(p.backend, p.json).map(|()| ExitCode::SUCCESS),
         // L'écriture porte son propre code de sortie (l'action a-t-elle eu lieu ?).
         Cmd::ClearDtc(module) => run_clear_dtc(p.backend, p.json, module, p.confirm),
     }
@@ -384,63 +394,95 @@ fn run_dtc(backend: Backend, json: bool) -> AnyResult<()> {
 /// (pas de 0x04), uniquement des lectures.
 fn run_obd(backend: Backend, json: bool) -> AnyResult<()> {
     let mut link = open_link(backend);
-    link.open(Bus::P)?;
-    let chan = IsoTpChannel::new(&mut link, addr::ecm(Bus::P));
-    let mut client = ObdClient::new(chan);
-
-    let rpm = client.read_current_data(pid::ENGINE_RPM)?;
-    let speed = client.read_current_data(pid::VEHICLE_SPEED)?;
-    let coolant = client.read_current_data(pid::ENGINE_COOLANT_TEMP)?;
-    let stored = client.read_stored_dtcs()?;
-    let vin = client.read_vin()?;
-
+    let readout = read_obd(&mut link)?;
     if json {
-        let dtcs: Vec<serde_json::Value> = stored
-            .dtcs
-            .iter()
-            .map(|d| serde_json::json!({ "code": d.code(), "raw": d.raw_hex() }))
-            .collect();
-        let report = serde_json::json!({
-            "engine_rpm": rpm_of(&rpm),
-            "vehicle_speed_kmh": speed_of(&speed),
-            "coolant_temp_c": coolant_of(&coolant),
-            "stored_dtc_count": stored.reported_count,
-            "stored_dtcs": dtcs,
-            "vin": vin,
-        });
-        println!("{}", serde_json::to_string_pretty(&report)?);
+        println!("{}", serde_json::to_string_pretty(&obd_json(&readout))?);
         return Ok(());
     }
-
     println!("{}", Msg::ObdHeader);
+    print_obd(&readout);
+    Ok(())
+}
+
+/// Relevé OBD-II (SAE J1979, **lecture seule**) de l'ECM : régime, vitesse,
+/// température liquide, défauts stockés et VIN. Factorisé pour que `obd` et la
+/// mise en route `bringup` partagent exactement la même lecture et le même
+/// affichage (aucun mode à effet : pas de 0x04).
+struct ObdReadout {
+    rpm: CurrentData,
+    speed: CurrentData,
+    coolant: CurrentData,
+    stored: DtcList,
+    vin: String,
+}
+
+/// Lit l'ECM en OBD-II sur le P-bus. Contrairement à scan/identify/dtc (qui
+/// passent par `sk-session` et ouvrent leurs bus eux-mêmes), on parle ici
+/// directement l'ISO-TP : il faut donc ouvrir le P-bus.
+fn read_obd(link: &mut MockLink) -> AnyResult<ObdReadout> {
+    link.open(Bus::P)?;
+    let chan = IsoTpChannel::new(link, addr::ecm(Bus::P));
+    let mut client = ObdClient::new(chan);
+    Ok(ObdReadout {
+        rpm: client.read_current_data(pid::ENGINE_RPM)?,
+        speed: client.read_current_data(pid::VEHICLE_SPEED)?,
+        coolant: client.read_current_data(pid::ENGINE_COOLANT_TEMP)?,
+        stored: client.read_stored_dtcs()?,
+        vin: client.read_vin()?,
+    })
+}
+
+/// Vue JSON d'un relevé OBD-II (forme partagée par `obd` et `bringup`).
+fn obd_json(r: &ObdReadout) -> serde_json::Value {
+    let dtcs: Vec<serde_json::Value> = r
+        .stored
+        .dtcs
+        .iter()
+        .map(|d| serde_json::json!({ "code": d.code(), "raw": d.raw_hex() }))
+        .collect();
+    serde_json::json!({
+        "engine_rpm": rpm_of(&r.rpm),
+        "vehicle_speed_kmh": speed_of(&r.speed),
+        "coolant_temp_c": coolant_of(&r.coolant),
+        "stored_dtc_count": r.stored.reported_count,
+        "stored_dtcs": dtcs,
+        "vin": r.vin,
+    })
+}
+
+/// Affichage texte d'un relevé OBD-II (sans en-tête : l'appelant choisit sa
+/// propre ligne d'en-tête — `Msg::ObdHeader` pour `obd`, une section pour
+/// `bringup`).
+fn print_obd(r: &ObdReadout) {
     println!(
         "{}",
         Msg::ObdRpm {
-            rpm: rpm_of(&rpm).map_or_else(|| join_hex(&rpm.raw), |v| format!("{v:.0}")),
+            rpm: rpm_of(&r.rpm).map_or_else(|| join_hex(&r.rpm.raw), |v| format!("{v:.0}")),
         }
     );
     println!(
         "{}",
         Msg::ObdSpeed {
-            speed: speed_of(&speed).map_or_else(|| join_hex(&speed.raw), |v| v.to_string()),
+            speed: speed_of(&r.speed).map_or_else(|| join_hex(&r.speed.raw), |v| v.to_string()),
         }
     );
     println!(
         "{}",
         Msg::ObdCoolant {
-            temp: coolant_of(&coolant).map_or_else(|| join_hex(&coolant.raw), |v| v.to_string()),
+            temp: coolant_of(&r.coolant)
+                .map_or_else(|| join_hex(&r.coolant.raw), |v| v.to_string()),
         }
     );
-    if stored.dtcs.is_empty() {
+    if r.stored.dtcs.is_empty() {
         println!("{}", Msg::ObdDtcNone);
     } else {
         println!(
             "{}",
             Msg::ObdDtcHeader {
-                n: stored.dtcs.len()
+                n: r.stored.dtcs.len()
             }
         );
-        for d in &stored.dtcs {
+        for d in &r.stored.dtcs {
             println!(
                 "{}",
                 Msg::ObdDtcItem {
@@ -450,7 +492,54 @@ fn run_obd(backend: Backend, json: bool) -> AnyResult<()> {
             );
         }
     }
-    println!("{}", Msg::ObdVin { vin });
+    println!("{}", Msg::ObdVin { vin: r.vin.clone() });
+}
+
+/// Commande `bringup` : séquence de **mise en route** en **lecture seule** d'un
+/// bloc. Enchaîne le diagnostic `sk-session` (balayage puis identification et
+/// défauts des modules présents) via `sk_session::bring_up`, puis le relevé
+/// OBD-II de l'ECM — en réutilisant exactement la lecture/l'affichage de `obd`.
+///
+/// **N'écrit jamais** : jamais de `backup_and_clear`, jamais d'accès sécurité
+/// 0x27. L'effacement des défauts reste la commande séparée `clear-dtc`
+/// (sous `--confirm` + garde) ; l'accès sécurité n'est pas dans la mise en
+/// route (CLAUDE.md, docs/SECURITY-ACCESS.md).
+fn run_bringup(backend: Backend, json: bool) -> AnyResult<()> {
+    let mut link = open_link(backend);
+    let inv = inventory::saab_93();
+
+    if json {
+        // Sink muet : en JSON, on sérialise le résultat agrégé final. Une
+        // lecture OBD en échec ne doit PAS avorter la mise en route (le
+        // balayage modules a réussi) : on la rapporte comme un champ d'erreur
+        // plutôt que de propager, pour que l'agrégat soit toujours émis.
+        let modules = sk_session::bring_up(&mut link, &inv, &mut ());
+        let obd = match read_obd(&mut link) {
+            Ok(r) => obd_json(&r),
+            Err(e) => serde_json::json!({ "error": e.to_string() }),
+        };
+        let report = serde_json::json!({
+            "modules": modules,
+            "obd": obd,
+        });
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+
+    println!("{}", Msg::BringUpHeader);
+    println!("{}", Msg::BringUpModulesSection);
+    // Les événements (présence, VIN, défauts) sont imprimés par le CliSink,
+    // comme pour scan/identify/dtc ; on ajoute le résumé de balayage en fin de
+    // section, comme la commande `scan`.
+    let modules = sk_session::bring_up(&mut link, &inv, &mut CliSink);
+    print_scan_summary(&modules.scan, inv.len());
+    println!("{}", Msg::BringUpObdSection);
+    // Une mise en route « balaie toute la surface » : un échec OBD est rapporté,
+    // il n'avorte pas la commande (contrairement à la commande `obd` autonome).
+    match read_obd(&mut link) {
+        Ok(obd) => print_obd(&obd),
+        Err(e) => println!("{}", Msg::BringUpObdError { e: e.to_string() }),
+    }
     Ok(())
 }
 
@@ -651,6 +740,16 @@ mod tests {
         assert_eq!(p.cmd, Cmd::Obd);
         assert!(matches!(
             parse(&a(&["obd", "extra"])),
+            Err(Msg::TooManyArgs { .. })
+        ));
+    }
+
+    #[test]
+    fn parses_bringup() {
+        let p = parse(&a(&["bringup"])).unwrap();
+        assert_eq!(p.cmd, Cmd::BringUp);
+        assert!(matches!(
+            parse(&a(&["bringup", "extra"])),
             Err(Msg::TooManyArgs { .. })
         ));
     }

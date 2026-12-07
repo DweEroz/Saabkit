@@ -15,6 +15,9 @@
 //! - [`ops`] : les opérations de lecture seule — [`scan`] (balayage de
 //!   l'inventaire par TesterPresent), [`identify`] (VIN) et [`read_dtcs`]
 //!   (défauts) — avec leurs résultats typés et un [`EventSink`] de progression.
+//! - [`bringup`] : la séquence de mise en route [`bring_up`], qui enchaîne
+//!   [`scan`] puis [`identify`]/[`read_dtcs`] sur les modules présents en une
+//!   passe (toujours lecture seule, aucun service nouveau).
 //!
 //! # Périmètre : lecture seule, adressage physique (phase 2)
 //!
@@ -31,9 +34,11 @@
 //! pour être **lu** ; son écriture reste hors périmètre v1
 //! (docs/SECURITY-ACCESS.md).
 
+pub mod bringup;
 pub mod inventory;
 pub mod ops;
 
+pub use bringup::{bring_up, BringUpReport};
 pub use inventory::{ModuleId, ModuleInfo};
 pub use ops::{
     identify, read_dtcs, scan, DtcReport, DtcView, Event, EventSink, FaultOutcome, ModuleIdentity,
