@@ -15,11 +15,14 @@ use crate::i18n::{self, t, Lang};
 use crate::messages::Msg;
 use crate::worker::Job;
 
-/// Ce que l'interface demande quand l'utilisateur appuie sur un bouton. Deux
-/// opérations de lecture seule en v1.
+/// Ce que l'interface demande quand l'utilisateur appuie sur un bouton. Toutes
+/// les opérations sont en **lecture seule** (aucune écriture, pas de 0x27).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Scan,
+    Identify,
+    Dtc,
+    Obd,
     BringUp,
 }
 
@@ -28,6 +31,9 @@ impl Action {
     pub fn job(self) -> Job {
         match self {
             Action::Scan => Job::Scan,
+            Action::Identify => Job::Identify,
+            Action::Dtc => Job::Dtc,
+            Action::Obd => Job::Obd,
             Action::BringUp => Job::BringUp,
         }
     }
@@ -36,6 +42,9 @@ impl Action {
     pub fn header(self) -> Msg {
         match self {
             Action::Scan => Msg::ScanHeader,
+            Action::Identify => Msg::IdentifyHeader,
+            Action::Dtc => Msg::DtcHeader,
+            Action::Obd => Msg::ObdHeader,
             Action::BringUp => Msg::BringUpHeader,
         }
     }
@@ -44,13 +53,24 @@ impl Action {
     pub fn button(self) -> Msg {
         match self {
             Action::Scan => Msg::BtnScan,
+            Action::Identify => Msg::BtnIdentify,
+            Action::Dtc => Msg::BtnDtc,
+            Action::Obd => Msg::BtnObd,
             Action::BringUp => Msg::BtnBringUp,
         }
     }
 }
 
-/// Toutes les actions proposées, dans l'ordre d'affichage du panneau gauche.
-pub const ACTIONS: [Action; 2] = [Action::Scan, Action::BringUp];
+/// Toutes les actions proposées, dans l'ordre d'affichage du panneau gauche :
+/// les lectures ciblées d'abord (balayage, identification, défauts, OBD), puis
+/// la mise en route qui les enchaîne.
+pub const ACTIONS: [Action; 5] = [
+    Action::Scan,
+    Action::Identify,
+    Action::Dtc,
+    Action::Obd,
+    Action::BringUp,
+];
 
 /// L'état de la fenêtre, lu par l'UI, modifié par les transitions.
 #[derive(Debug)]
@@ -136,6 +156,9 @@ mod tests {
     #[test]
     fn actions_map_to_jobs() {
         assert_eq!(Action::Scan.job(), Job::Scan);
+        assert_eq!(Action::Identify.job(), Job::Identify);
+        assert_eq!(Action::Dtc.job(), Job::Dtc);
+        assert_eq!(Action::Obd.job(), Job::Obd);
         assert_eq!(Action::BringUp.job(), Job::BringUp);
         // Chaque action a un en-tête et un bouton (pas de panique de rendu).
         for a in ACTIONS {

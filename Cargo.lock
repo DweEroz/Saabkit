@@ -1834,6 +1834,7 @@ name = "sk-gui"
 version = "0.0.1"
 dependencies = [
  "eframe",
+ "sk-obd",
  "sk-session",
  "sk-transport",
 ]

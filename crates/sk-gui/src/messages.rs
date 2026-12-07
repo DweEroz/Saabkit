@@ -25,6 +25,9 @@ catalog! {
 
     // ------------------------------------------------------------- boutons
     BtnScan => "Balayer", "Scan";
+    BtnIdentify => "Identifier", "Identify";
+    BtnDtc => "Défauts", "Faults";
+    BtnObd => "OBD-II", "OBD-II";
     BtnBringUp => "Mise en route", "Bring-up";
 
     // ------------------------------------------------------------- état
@@ -33,6 +36,9 @@ catalog! {
 
     // ------------------------------------------------------------- en-têtes de résultats
     ScanHeader => "Balayage de l'inventaire (backend simulé)…", "Scanning inventory (simulated backend)…";
+    IdentifyHeader => "Identification des modules présents (backend simulé)…", "Identifying present modules (simulated backend)…";
+    DtcHeader => "Lecture des défauts des modules présents (backend simulé)…", "Reading faults of present modules (simulated backend)…";
+    ObdHeader => "Lecture OBD-II (backend simulé)…", "Reading OBD-II (simulated backend)…";
     BringUpHeader => "Mise en route — diagnostic complet en lecture seule (backend simulé)…", "Bring-up — full read-only diagnostic (simulated backend)…";
 
     // ------------------------------------------------------------- présence (scan)
@@ -55,11 +61,30 @@ catalog! {
     DtcStateActive => "actif", "active";
     DtcStateInactive => "inactif", "inactive";
 
+    // ------------------------------------------------------------- OBD-II (lecture seule, SAE J1979)
+    // En-tête de la section OBD-II enchaînée à la fin de la mise en route.
+    ObdSectionHeader => "== OBD-II (ECM) ==", "== OBD-II (ECM) ==";
+    // Lignes de relevé OBD-II, reprises mot pour mot du catalogue de sk-cli
+    // (crates/sk-cli/src/messages.rs) pour que CLI et GUI disent la même chose.
+    ObdRpm { rpm: String } => "Régime moteur : {rpm} tr/min", "Engine speed: {rpm} rpm";
+    ObdSpeed { speed: String } => "Vitesse véhicule : {speed} km/h", "Vehicle speed: {speed} km/h";
+    ObdCoolant { temp: String } => "Température liquide : {temp} °C", "Coolant temperature: {temp} °C";
+    ObdDtcHeader { n: usize } => "{n} défaut(s) stocké(s) :", "{n} stored fault(s):";
+    ObdDtcItem { code: String, raw: String } => "  - {code}  [{raw}]", "  - {code}  [{raw}]";
+    ObdDtcNone => "Aucun défaut stocké.", "No stored fault.";
+    ObdVin { vin: String } => "VIN : {vin}", "VIN: {vin}";
+    // Lecture OBD en échec : ligne d'erreur NON fatale (le job finit par Done),
+    // comme la mise en route du CLI qui n'avorte pas sur un ECM muet.
+    ObdError { e: String } => "OBD-II indisponible ({e}).", "OBD-II unavailable ({e}).";
+    // Même échec, mais en contexte mise en route : on garde la queue rassurante
+    // du CLI (« le reste tient »), car le balayage des modules a déjà réussi.
+    BringUpObdError { e: String } => "OBD-II indisponible ({e}) — le reste de la mise en route tient.", "OBD-II unavailable ({e}) — the rest of the bring-up still stands.";
+
     // ------------------------------------------------------------- aide / version / erreurs d'arguments
     VersionLine { version: String } => "saabkit-gui {version}", "saabkit-gui {version}";
     Usage =>
-        "saabkit-gui — interface graphique du diagnostic Saab 9-3 II (lecture seule)\n\nUtilisation :\n    saabkit-gui [OPTIONS]\n\nOptions :\n    --mock          backend simulé (défaut ; seul « mock » existe pour l'instant)\n    --lang fr|en    langue de l'interface (défaut : environnement, sinon en)\n    -h, --help      cette aide\n    -V, --version   version\n\nLa fenêtre offre pour l'instant deux opérations de lecture seule : « Balayer »\net « Mise en route ». Les autres écrans viendront plus tard.",
-        "saabkit-gui — graphical interface for Saab 9-3 II diagnostics (read-only)\n\nUsage:\n    saabkit-gui [OPTIONS]\n\nOptions:\n    --mock          simulated backend (default; only \"mock\" exists for now)\n    --lang fr|en    interface language (default: environment, else en)\n    -h, --help      this help\n    -V, --version   version\n\nThe window currently offers two read-only operations: \"Scan\" and \"Bring-up\".\nThe other screens will come later.";
+        "saabkit-gui — interface graphique du diagnostic Saab 9-3 II (lecture seule)\n\nUtilisation :\n    saabkit-gui [OPTIONS]\n\nOptions :\n    --mock          backend simulé (défaut ; seul « mock » existe pour l'instant)\n    --lang fr|en    langue de l'interface (défaut : environnement, sinon en)\n    -h, --help      cette aide\n    -V, --version   version\n\nLa fenêtre offre cinq opérations de lecture seule : « Balayer »,\n« Identifier », « Défauts », « OBD-II » et « Mise en route ».",
+        "saabkit-gui — graphical interface for Saab 9-3 II diagnostics (read-only)\n\nUsage:\n    saabkit-gui [OPTIONS]\n\nOptions:\n    --mock          simulated backend (default; only \"mock\" exists for now)\n    --lang fr|en    interface language (default: environment, else en)\n    -h, --help      this help\n    -V, --version   version\n\nThe window offers five read-only operations: \"Scan\", \"Identify\",\n\"Faults\", \"OBD-II\" and \"Bring-up\".";
     UnknownArg { a: String } => "argument inconnu « {a} » (voir --help)", "unknown argument \"{a}\" (see --help)";
     RunError { e: String } => "impossible d'ouvrir la fenêtre : {e}", "could not open the window: {e}";
 }

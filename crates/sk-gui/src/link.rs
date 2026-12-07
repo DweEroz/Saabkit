@@ -63,6 +63,16 @@ impl GuiSink {
     pub fn new(tx: Sender<WorkerMsg>) -> Self {
         Self { tx }
     }
+
+    /// Pousse une ligne de catalogue brute (rendue dans la langue courante) vers
+    /// la fenêtre, hors du mécanisme d'[`Event`] de `sk-session`. Utilisé par
+    /// l'écran OBD : les lectures OBD-II (`sk-obd`) ne sont pas des
+    /// [`sk_session::Event`] ; le worker construit ses `Msg` et les pousse ici,
+    /// comme le GuiSink met en forme les événements de session. Si la fenêtre
+    /// s'est fermée (récepteur disparu), l'envoi est ignoré sans bruit.
+    pub fn push_msg(&mut self, msg: Msg) {
+        let _ = self.tx.send(WorkerMsg::Line(t(msg)));
+    }
 }
 
 impl EventSink for GuiSink {
