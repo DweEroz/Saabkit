@@ -16,13 +16,21 @@ malgré les barrières virtuelles d'une marque disparue.
 
 ## État
 
-Phase 1 (transport) en cours. Rien n'est encore utilisable sur une voiture.
+Toute la pile validable **hors voiture** est en place et testée sur backend
+simulé : transport 2 bus + ISO-TP, GMLAN lecture seule, session
+(scan/identify/défauts), OBD-II, accès sécurité 0x27 (client), seed/key, une
+première écriture gardée (effacement de défauts sous `WriteGuard`), un seam
+J2534 enfichable, et une **mise en route d'un bloc** (`saabkit bringup`). Rien
+n'a encore été validé sur une voiture : voir la liste de contrôle « câble en
+main » dans `docs/BRINGUP.md`.
 
 ## Documentation
 
 - `docs/PHASE-0-RECHERCHE.md` — synthèse de recherche, plan, réutilisation.
 - `docs/EDC16.md` — accès diagnostic du calculateur diesel (défriche).
 - `docs/SECURITY-ACCESS.md` — doctrine d'accès sécurité (service 0x27).
+- `docs/SECKEY.md` — mécanique seed/key et récupération d'algorithme (défriche).
+- `docs/BRINGUP.md` — séquence de mise en route d'un bloc + liste de contrôle câble en main.
 
 ## Licence
 
