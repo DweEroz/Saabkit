@@ -18,8 +18,9 @@ path = "src/main.rs"
 # des calculateurs (`inventory::saab_93`) et les `Event` mis en forme par le
 # GuiSink. La GUI ne fait que fenêtre, i18n et transmission au thread.
 sk-session.workspace = true
-# Backend transport simulé (`MockLink::saab_93`) : seul backend disponible en
-# v1 (pas de J2534 encore). La GUI n'ouvre jamais un vrai câble.
+# Couche transport : backend sélectionnable au lancement. `--mock` (défaut)
+# utilise la voiture simulée (`MockLink::saab_93`) ; `--j2534` pilote un vrai
+# boîtier de diagnostic PassThru (`DllPassThru` + `J2534Link`, sous Windows).
 sk-transport.workspace = true
 # OBD-II standard (SAE J1979, norme publique) en **lecture seule** : l'écran et
 # la section de mise en route « OBD » lisent l'ECM (régime, vitesse,

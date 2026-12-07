@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! `saabkit-gui` : interface graphique (egui/eframe) des opérations de
-//! **lecture seule** de saabkit, au-dessus des mêmes crates que le CLI. La
-//! fondation offre deux opérations : « Balayer » (scan) et « Mise en route »
-//! (bring-up), toutes deux en lecture seule, contre le backend **simulé**. Les
-//! autres écrans (identify, dtc, obd, clear) viendront dans des tâches
-//! ultérieures.
+//! `saabkit-gui` : interface graphique (egui/eframe) du diagnostic saabkit,
+//! au-dessus des mêmes crates que le CLI. Cinq opérations de **lecture seule**
+//! (« Balayer », « Identifier », « Défauts », « OBD-II », « Mise en route »)
+//! plus l'unique écriture **gardée** (effacement des défauts de l'ECM sous
+//! confirmation et sauvegarde vérifiée). Le backend est sélectionnable au
+//! lancement : simulateur par défaut, ou vrai boîtier J2534 (voir worker.rs).
 //!
-//! Options : `--mock` (câble et voiture simulés ; accepté et défaut, seul le
-//! mock existe), `--lang fr|en`, `-h/--help`, `-V/--version`.
+//! Options : `--mock` (câble et voiture simulés ; accepté et défaut),
+//! `--j2534` (vrai boîtier de diagnostic PassThru J2534, choisi au lancement),
+//! `--lang fr|en`, `-h/--help`, `-V/--version`.
 //!
 //! Forme reprise de bimmerkit bk-gui (AGPL-3.0, C:\Users\Max\Bimmerkit,
 //! crates/bk-gui/src/main.rs) : analyse d'arguments faite main (zéro
@@ -26,16 +27,16 @@ mod worker;
 
 use i18n::Lang;
 use messages::Msg;
+use state::Backend;
 use std::ffi::OsString;
 use std::process::ExitCode;
 
 /// Options de la ligne de commande de la GUI.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Options {
-    /// Backend simulé. Accepté et défaut ; seul le mock existe en v1. Conservé
-    /// pour brancher d'autres backends plus tard (J2534).
-    #[allow(dead_code)]
-    mock: bool,
+    /// Backend de transport choisi au lancement. Défaut : [`Backend::Mock`]
+    /// (`--mock` ou absence d'option) ; `--j2534` sélectionne le vrai boîtier.
+    backend: Backend,
     help: bool,
     version: bool,
     /// Langue demandée (`--lang fr|en`), si fournie et reconnue.
@@ -45,18 +46,16 @@ struct Options {
 }
 
 fn parse_args(args: &[OsString]) -> Options {
-    let mut o = Options {
-        // Seul le mock existe : il est le défaut même sans `--mock`.
-        mock: true,
-        ..Options::default()
-    };
+    // Le défaut est le simulateur (Backend par défaut), même sans `--mock`.
+    let mut o = Options::default();
     let mut it = args
         .iter()
         .skip(1)
         .map(|a| a.to_string_lossy().into_owned());
     while let Some(a) = it.next() {
         match a.as_str() {
-            "--mock" => o.mock = true,
+            "--mock" => o.backend = Backend::Mock,
+            "--j2534" => o.backend = Backend::J2534,
             "-h" | "--help" => o.help = true,
             "-V" | "--version" => o.version = true,
             "--lang" => {
@@ -97,13 +96,13 @@ fn main() -> ExitCode {
         eprintln!("{}", i18n::t(Msg::UnknownArg { a }));
         return ExitCode::from(2);
     }
-    run_gui()
+    run_gui(opts.backend)
 }
 
 /// Construit la fenêtre et lance eframe. Jamais exécuté dans l'environnement
 /// de développement (sans affichage) ; une erreur d'ouverture est rapportée et
 /// vaut un code d'échec.
-fn run_gui() -> ExitCode {
+fn run_gui(backend: Backend) -> ExitCode {
     let viewport = eframe::egui::ViewportBuilder::default()
         .with_title("saabkit")
         .with_inner_size([900.0, 640.0])
@@ -112,7 +111,7 @@ fn run_gui() -> ExitCode {
         viewport,
         ..Default::default()
     };
-    let state = state::AppState::new(i18n::current());
+    let state = state::AppState::new(i18n::current(), backend);
     match eframe::run_native(
         "saabkit",
         options,
@@ -135,12 +134,25 @@ mod tests {
     }
 
     #[test]
-    fn mock_is_accepted_and_default() {
+    fn mock_is_the_default_backend() {
+        // Sans option : simulateur (comportement inchangé).
         let o = parse_args(&a(&["gui"]));
-        assert!(o.mock, "le mock est le défaut");
+        assert_eq!(o.backend, Backend::Mock, "le mock est le défaut");
         assert!(o.unknown.is_none());
+        // `--mock` explicite : toujours le simulateur, pas un inconnu.
         let o = parse_args(&a(&["gui", "--mock"]));
-        assert!(o.mock && o.unknown.is_none());
+        assert_eq!(o.backend, Backend::Mock);
+        assert!(o.unknown.is_none());
+    }
+
+    #[test]
+    fn j2534_selects_the_real_device() {
+        let o = parse_args(&a(&["gui", "--j2534"]));
+        assert_eq!(o.backend, Backend::J2534);
+        assert!(o.unknown.is_none());
+        // Dernière option gagnante : `--mock` après `--j2534` revient au mock.
+        let o = parse_args(&a(&["gui", "--j2534", "--mock"]));
+        assert_eq!(o.backend, Backend::Mock);
     }
 
     #[test]

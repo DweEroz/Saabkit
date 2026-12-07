@@ -33,10 +33,9 @@ pub enum WorkerMsg {
 }
 
 /// Drapeau d'annulation coopératif, prêt pour une annulation future depuis la
-/// fenêtre (« Annuler »). Inutilisé en v1 : les deux opérations de lecture
-/// seule (scan, bring-up) vont au bout sans point d'arrêt ; il est posé ici
-/// pour que le thread de travail puisse le consulter quand l'annulation
-/// arrivera (comme le `Stop` de bk-gui).
+/// fenêtre (« Annuler »). Inutilisé en v1 : les opérations vont au bout sans
+/// point d'arrêt ; il est posé ici pour que le thread de travail puisse le
+/// consulter quand l'annulation arrivera (comme le `Stop` de bk-gui).
 #[derive(Debug, Default)]
 #[allow(dead_code)]
 pub struct Stop(AtomicBool);

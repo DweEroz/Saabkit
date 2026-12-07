@@ -22,7 +22,8 @@ sk-write.workspace = true
 # Politique de garde (GuardPolicy) et dossier de sauvegarde par défaut, pour la
 # chaîne sauvegarde → garde → effacement de `clear-dtc`.
 sk-coding.workspace = true
-# Types transport (Bus) + backend simulé (MockLink). Pas de J2534 encore.
+# Types transport (Bus, CanLink) + backends : simulé (MockLink) et J2534 réel
+# (DllPassThru/J2534Link), sélectionnés via `--backend mock|j2534`.
 sk-transport.workspace = true
 # Sortie `--json` : sérialise les résultats typés de sk-session (qui dérivent
 # tous serde::Serialize). Seule dépendance tierce du binaire.

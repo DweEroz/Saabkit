@@ -4,10 +4,11 @@
 //! ([`crate::link::WorkerMsg`]) via le [`GuiSink`].
 //!
 //! [`run_job`] est synchrone et sans egui : les tests le pilotent directement
-//! sur le backend simulé. Les deux opérations de v1 — [`Job::Scan`] et
-//! [`Job::BringUp`] — sont strictement en **lecture seule** (elles délèguent à
-//! `sk_session::scan` / `sk_session::bring_up`, qui n'émettent que des services
-//! de lecture ; aucune écriture, pas d'accès sécurité 0x27).
+//! sur le backend simulé. Les opérations de lecture — [`Job::Scan`],
+//! [`Job::Identify`], [`Job::Dtc`], [`Job::Obd`] et [`Job::BringUp`] — sont
+//! strictement en **lecture seule** (elles délèguent à `sk-session` / `sk-obd`,
+//! qui n'émettent que des services de lecture ; aucun accès sécurité 0x27).
+//! [`Job::ClearDtc`] est la seule écriture, sous garde (`sk_write`).
 //!
 //! Forme reprise de bimmerkit bk-gui (AGPL-3.0, C:\Users\Max\Bimmerkit,
 //! crates/bk-gui/src/worker.rs) : un `enum Job`, un `run_job` sans egui testé
@@ -15,6 +16,7 @@
 
 use crate::link::{GuiSink, GuiWriteSink, WorkerMsg};
 use crate::messages::Msg;
+use crate::state::Backend;
 use sk_coding::backup::DEFAULT_DIR;
 use sk_coding::guard::GuardPolicy;
 use sk_obd::services::pid;
@@ -22,6 +24,9 @@ use sk_obd::{addr, CurrentData, DtcList, ObdClient, PidValue};
 use sk_session::inventory::{self, ModuleId, ModuleInfo};
 use sk_session::{bring_up, identify, read_dtcs, scan};
 use sk_transport::{Bus, CanLink, IsoTpChannel, MockLink};
+// Le binding réel du boîtier n'existe que sous Windows (DLL PassThru 32/64 bits).
+#[cfg(windows)]
+use sk_transport::{DllPassThru, J2534Link};
 use sk_write::{backup_and_clear, ClearStatus};
 use std::error::Error;
 use std::path::Path;
@@ -57,7 +62,7 @@ pub enum Job {
 /// egui et sans ouvrir de câble : `link` est le backend simulé. Ne panique
 /// jamais (les ops de `sk-session` gèrent déjà module muet et NRC ; la lecture
 /// OBD en échec est rapportée par une ligne, non fatale).
-pub fn run_job(job: Job, link: &mut MockLink, sink: &mut GuiSink) {
+pub fn run_job(job: Job, link: &mut dyn CanLink, sink: &mut GuiSink) {
     let inv = inventory::saab_93();
     match job {
         Job::Scan => {
@@ -113,7 +118,7 @@ pub fn run_job(job: Job, link: &mut MockLink, sink: &mut GuiSink) {
 /// (module hors périmètre, bus, sauvegarde ou garde) donne une ligne
 /// [`Msg::ClearWriteError`]. Ne panique jamais ; se termine toujours (le `Done`
 /// final est émis par `run_job`).
-fn clear_ecm_dtc(link: &mut MockLink, inv: &[ModuleInfo], sink: &mut GuiSink) {
+fn clear_ecm_dtc(link: &mut dyn CanLink, inv: &[ModuleInfo], sink: &mut GuiSink) {
     // Cible : l'ECM de l'inventaire. Absent (ne devrait pas arriver sur la 9-3
     // II simulée) → ligne d'erreur, pas de panique.
     let Some(ecm) = inv.iter().find(|m| m.id == ModuleId::Ecm) else {
@@ -159,7 +164,7 @@ fn push_clear_outcome(sink: &mut GuiSink, status: &ClearStatus) {
 /// doubler l'affichage avec des lignes de présence quand l'opération visée est
 /// l'identification ou les défauts. Même choix que le CLI (`run_identify` /
 /// `run_dtc` sans argument).
-fn present_modules(link: &mut MockLink, inv: &[ModuleInfo]) -> Vec<ModuleInfo> {
+fn present_modules(link: &mut dyn CanLink, inv: &[ModuleInfo]) -> Vec<ModuleInfo> {
     scan(link, inv, &mut ()).present().cloned().collect()
 }
 
@@ -183,7 +188,7 @@ struct ObdReadout {
 /// passent par `sk-session` et ouvrent leurs bus eux-mêmes), on parle ici
 /// directement l'ISO-TP : il faut donc ouvrir le P-bus. Repris de `read_obd`
 /// du CLI.
-fn read_obd(link: &mut MockLink) -> Result<ObdReadout, Box<dyn Error>> {
+fn read_obd(link: &mut dyn CanLink) -> Result<ObdReadout, Box<dyn Error>> {
     link.open(Bus::P)?;
     let chan = IsoTpChannel::new(link, addr::ecm(Bus::P));
     let mut client = ObdClient::new(chan);
@@ -201,7 +206,7 @@ fn read_obd(link: &mut MockLink) -> Result<ObdReadout, Box<dyn Error>> {
 /// ligne d'erreur (choisie par `on_error` selon le contexte — écran OBD seul ou
 /// section d'une mise en route) et rend la main, comme le CLI qui n'avorte pas
 /// sur un ECM sans OBD (lecture seule, aucune écriture).
-fn emit_obd(link: &mut MockLink, sink: &mut GuiSink, on_error: fn(String) -> Msg) {
+fn emit_obd(link: &mut dyn CanLink, sink: &mut GuiSink, on_error: fn(String) -> Msg) {
     match read_obd(link) {
         Ok(r) => push_obd(&r, sink),
         Err(e) => sink.push_msg(on_error(e.to_string())),
@@ -270,15 +275,61 @@ fn join_hex(bytes: &[u8]) -> String {
         .join(" ")
 }
 
-/// Lance `job` sur un nouveau thread, contre une 9-3 II **simulée**
-/// (`MockLink::saab_93`), en envoyant les messages dans `tx`. Seul le backend
-/// simulé existe en v1 : la GUI n'ouvre jamais un vrai câble.
-pub fn spawn(job: Job, tx: Sender<WorkerMsg>) {
+/// Lance `job` sur un nouveau thread, contre le backend choisi au lancement :
+/// la 9-3 II **simulée** ([`Backend::Mock`], `MockLink::saab_93`) ou un vrai
+/// boîtier PassThru J2534 ([`Backend::J2534`]). Les messages partent dans `tx`.
+///
+/// L'ouverture du boîtier J2534 peut échouer (aucun appareil, DLL absente ou
+/// KO) : dans ce cas le thread **ne panique pas**, il pousse une ligne d'erreur
+/// lisible puis un [`WorkerMsg::Done`] sans exécuter le job. Le simulateur, lui,
+/// ne peut pas échouer à s'ouvrir.
+pub fn spawn(job: Job, backend: Backend, tx: Sender<WorkerMsg>) {
     std::thread::spawn(move || {
-        let mut link = MockLink::saab_93();
         let mut sink = GuiSink::new(tx);
-        run_job(job, &mut link, &mut sink);
+        match open_link(backend, &mut sink) {
+            // `&mut *link` : réemprunt du contenu de la boîte en `&mut dyn CanLink`.
+            Some(mut link) => run_job(job, &mut *link, &mut sink),
+            // Échec d'ouverture déjà rapporté par `open_link` : on ne lance pas
+            // le job, mais on termine proprement pour que l'UI sorte de l'état
+            // « En cours… » (parité avec le `Done` final de `run_job`).
+            None => {
+                let _ = sink.tx.send(WorkerMsg::Done);
+            }
+        }
     });
+}
+
+/// Construit le lien du backend demandé. Rend `None` (après avoir poussé une
+/// ligne d'erreur via `sink`) si l'ouverture échoue ; le simulateur réussit
+/// toujours.
+fn open_link(backend: Backend, sink: &mut GuiSink) -> Option<Box<dyn CanLink>> {
+    match backend {
+        Backend::Mock => Some(Box::new(MockLink::saab_93())),
+        Backend::J2534 => open_j2534(sink),
+    }
+}
+
+/// Ouvre le premier boîtier J2534 déclaré au registre (`DllPassThru` +
+/// `J2534Link`). En cas d'échec (aucun appareil, DLL introuvable ou qui refuse
+/// de se charger), pousse [`Msg::LinkOpenError`] et rend `None` — jamais de
+/// panique.
+#[cfg(windows)]
+fn open_j2534(sink: &mut GuiSink) -> Option<Box<dyn CanLink>> {
+    match DllPassThru::from_registry(None) {
+        Ok(pt) => Some(Box::new(J2534Link::new(pt))),
+        Err(e) => {
+            sink.push_msg(Msg::LinkOpenError { e: e.to_string() });
+            None
+        }
+    }
+}
+
+/// Hors Windows, le binding réel n'existe pas (DLL PassThru) : on le signale par
+/// une ligne lisible et on ne lance pas le job, sans panique.
+#[cfg(not(windows))]
+fn open_j2534(sink: &mut GuiSink) -> Option<Box<dyn CanLink>> {
+    sink.push_msg(Msg::LinkWindowsRequired);
+    None
 }
 
 // ----------------------------------------------------------------------------
@@ -314,6 +365,34 @@ mod tests {
         }
         assert!(done, "run_job doit se terminer par Done");
         lines
+    }
+
+    #[test]
+    fn mock_backend_opens_and_runs_a_job_through_a_boxed_link() {
+        // Le chemin de `spawn` : `open_link` construit un `Box<dyn CanLink>` pour
+        // le simulateur (qui ne peut pas échouer à s'ouvrir), puis `run_job`
+        // tourne via `&mut dyn CanLink`. On ne teste pas le vrai boîtier J2534
+        // (pas de matériel, et son binding est derrière `#[cfg(windows)]`).
+        let (tx, rx) = mpsc::channel();
+        let mut sink = GuiSink::new(tx);
+        let mut link = open_link(Backend::Mock, &mut sink).expect("le simulateur s'ouvre toujours");
+        run_job(Job::Scan, &mut *link, &mut sink);
+        drop(sink);
+
+        let mut lines = 0usize;
+        let mut done = false;
+        while let Ok(msg) = rx.try_recv() {
+            match msg {
+                WorkerMsg::Line(_) => lines += 1,
+                WorkerMsg::Done => done = true,
+            }
+        }
+        assert!(done, "le job doit se terminer par Done");
+        assert_eq!(
+            lines,
+            inventory::saab_93().len(),
+            "le balayage via le lien boxé couvre tout l'inventaire"
+        );
     }
 
     #[test]

@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
-//! Dessin avec egui : une barre du haut (titre, sous-titre, « backend :
-//! simulé », bascule de langue), un panneau gauche avec les boutons des deux
-//! opérations de lecture seule (désactivés pendant un travail), et un panneau
-//! central qui déroule les lignes de journal reçues du thread de travail.
+//! Dessin avec egui : une barre du haut (titre, sous-titre, libellé du backend
+//! actif « Simulateur »/« Boîtier J2534 » en lecture seule, bascule de langue),
+//! un panneau gauche avec les boutons des opérations de lecture seule
+//! (désactivés pendant un travail), et un panneau central qui déroule les
+//! lignes de journal reçues du thread de travail. Le backend est choisi au
+//! lancement (comme le CLI) : la barre l'affiche sans permettre de le changer.
 //!
 //! Seul fichier de la crate qui dépend d'egui. Il ne fait que lire
 //! [`AppState`] et lancer un [`Job`] ; toute la logique testable vit dans
@@ -41,7 +43,7 @@ impl GuiApp {
     fn launch(&mut self, action: Action, ctx: &egui::Context) {
         let (tx, rx) = std::sync::mpsc::channel();
         self.state.begin(action);
-        worker::spawn(action.job(), tx);
+        worker::spawn(action.job(), self.state.backend, tx);
         self.rx = Some(rx);
         ctx.request_repaint();
     }
@@ -54,7 +56,7 @@ impl GuiApp {
     fn launch_clear(&mut self, ctx: &egui::Context) {
         let (tx, rx) = std::sync::mpsc::channel();
         self.state.begin_clear();
-        worker::spawn(Job::ClearDtc, tx);
+        worker::spawn(Job::ClearDtc, self.state.backend, tx);
         self.rx = Some(rx);
         ctx.request_repaint();
     }
@@ -106,7 +108,9 @@ impl eframe::App for GuiApp {
                         toggle = true;
                     }
                     ui.separator();
-                    ui.label(t(Msg::BackendSimulated));
+                    // Libellé du backend actif, en lecture seule : le choix se
+                    // fait au lancement (comme le CLI), pas de bascule ici.
+                    ui.label(t(self.state.backend.label()));
                 });
             });
         });

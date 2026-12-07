@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 //! `saabkit` : interface en ligne de commande des opérations de **lecture
 //! seule** de la phase 2 (`scan`, `identify`, `dtc`, `obd`, et la mise en
-//! route `bringup` qui les enchaîne), au-dessus de `sk-session`, contre le
-//! backend **simulé** (`sk_transport::MockLink`). La seule commande d'écriture
-//! est `clear-dtc`, sous `--confirm` et garde.
+//! route `bringup` qui les enchaîne), au-dessus de `sk-session`. Le backend
+//! transport est sélectionnable par `--backend mock|j2534` (défaut `mock`, le
+//! simulateur `sk_transport::MockLink` ; `j2534` pilote un vrai boîtier). La
+//! seule commande d'écriture est `clear-dtc`, sous `--confirm` et garde.
 //!
 //! Le binaire n'est qu'analyse d'arguments, i18n (catalogue FR/EN de
 //! `messages.rs`) et affichage ; toute la logique de diagnostic vit dans les
@@ -22,9 +23,12 @@
 //!
 //! # Backend
 //!
-//! Seul `mock` existe pour l'instant. `--backend j2534` est refusé proprement :
-//! l'adaptateur J2534 n'est pas encore dans `sk-transport`
-//! (`TODO(verify-on-car)` + câble en main, phase 1d).
+//! Deux backends : `mock` (défaut, simulateur `sk_transport::MockLink`) et
+//! `j2534` (`--backend j2534`), qui pilote un boîtier homologué SAE J2534
+//! branché sur la prise OBD via `sk_transport::{DllPassThru, J2534Link}`. Le
+//! backend J2534 exige Windows (les types DLL sont `#[cfg(windows)]`) ; sur une
+//! autre plateforme, l'ouverture échoue avec un message clair. Le dialogue réel
+//! avec un boîtier n'est pas testé ici (pas de matériel) : `TODO(verify-on-car)`.
 
 mod i18n;
 mod messages;
@@ -40,6 +44,8 @@ use sk_obd::{addr, CurrentData, DtcList, ObdClient, PidValue};
 use sk_session::inventory::{self, ModuleInfo};
 use sk_session::{identify, read_dtcs, scan, DtcReport, ModuleIdentity, ScanReport};
 use sk_transport::{Bus, CanLink, IsoTpChannel, MockLink};
+#[cfg(windows)]
+use sk_transport::{DllPassThru, J2534Link};
 use sk_write::{backup_and_clear, ClearStatus};
 use std::error::Error;
 use std::path::Path;
@@ -48,12 +54,14 @@ use std::time::SystemTime;
 
 type AnyResult<T> = Result<T, Box<dyn Error>>;
 
-/// Backend transport choisi. Seul `Mock` existe ; `--backend j2534` est refusé
-/// à l'analyse (voir [`parse`]). `TODO` : brancher l'adaptateur J2534 quand
-/// `sk-transport` l'exposera (phase 1d, câble en main).
+/// Backend transport choisi. `Mock` est le défaut (simulateur) ; `J2534` pilote
+/// un boîtier homologué SAE J2534 via `sk_transport::{DllPassThru, J2534Link}`.
+/// La sélection se fait au parsing sur toutes les plateformes ; la disponibilité
+/// réelle du J2534 (DLL, Windows) est vérifiée à l'ouverture (voir [`open_link`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Backend {
     Mock,
+    J2534,
 }
 
 /// La commande demandée, une fois les options globales retirées.
@@ -82,7 +90,6 @@ struct Parsed {
     /// Opt-in explicite d'écriture (`--confirm`), requis par `clear-dtc` pour
     /// effacer réellement ; sans lui, la commande ne fait que simuler.
     confirm: bool,
-    #[allow(dead_code)] // un seul backend aujourd'hui ; champ prêt pour j2534.
     backend: Backend,
     cmd: Cmd,
 }
@@ -254,10 +261,14 @@ fn parse(args: &[String]) -> Result<Parsed, Msg> {
     })
 }
 
-/// Refuse tout backend autre que `mock` (seul disponible aujourd'hui).
+/// Associe le nom de `--backend` à un [`Backend`]. `None`/`"mock"` → `Mock`
+/// (défaut) ; `"j2534"` → `J2534` (accepté au parsing sur toutes les
+/// plateformes ; l'indisponibilité éventuelle est gérée à l'ouverture, voir
+/// [`open_link`]). Tout autre nom est refusé.
 fn resolve_backend(name: Option<String>) -> Result<Backend, Msg> {
     match name.as_deref() {
         None | Some("mock") => Ok(Backend::Mock),
+        Some("j2534") => Ok(Backend::J2534),
         Some(other) => Err(Msg::BackendUnavailable {
             name: other.to_string(),
         }),
@@ -275,10 +286,36 @@ fn too_many(positionals: &[String], max: usize, cmd: &str) -> Result<(), Msg> {
     }
 }
 
-/// Ouvre le backend simulé de la 9-3 II. `TODO` : choisir selon `backend`
-/// quand J2534 existera (`Backend::Mock` est le seul cas aujourd'hui).
-fn open_link(_backend: Backend) -> MockLink {
-    MockLink::saab_93()
+/// Ouvre le lien transport choisi, derrière un `Box<dyn CanLink>` pour que les
+/// sites d'appel soient indifférents au backend concret (les opérations de
+/// `sk-session` / `sk-write` sont génériques `<L: CanLink + ?Sized>`, donc
+/// `&mut *link` leur suffit).
+///
+/// - `Mock` : simulateur de la 9-3 II (toujours disponible).
+/// - `J2534` : boîtier homologué SAE J2534, sous `#[cfg(windows)]` uniquement
+///   (les types DLL sont gated). `DllPassThru::from_registry(None)` sélectionne
+///   le premier boîtier installé (base de registre J2534) ; le `?` propage
+///   proprement « aucun boîtier » / échec de chargement DLL. Hors Windows,
+///   échec explicite ([`Msg::BackendNeedsWindows`]).
+fn open_link(backend: Backend) -> AnyResult<Box<dyn CanLink>> {
+    match backend {
+        Backend::Mock => Ok(Box::new(MockLink::saab_93())),
+        #[cfg(windows)]
+        Backend::J2534 => Ok(Box::new(J2534Link::new(DllPassThru::from_registry(None)?))),
+        #[cfg(not(windows))]
+        Backend::J2534 => Err(Box::new(Msg::BackendNeedsWindows)),
+    }
+}
+
+/// Étiquette texte du backend pour les en-têtes des commandes (FR/EN via le
+/// catalogue). Évite les en-têtes qui mentent : sur `--backend j2534`, l'outil
+/// dit « boîtier J2534 », pas « backend simulé ».
+fn backend_desc(backend: Backend) -> String {
+    match backend {
+        Backend::Mock => Msg::BackendDescMock,
+        Backend::J2534 => Msg::BackendDescJ2534,
+    }
+    .to_string()
 }
 
 fn run(p: Parsed) -> AnyResult<ExitCode> {
@@ -311,15 +348,20 @@ fn run(p: Parsed) -> AnyResult<ExitCode> {
 }
 
 fn run_scan(backend: Backend, json: bool) -> AnyResult<()> {
-    let mut link = open_link(backend);
+    let mut link = open_link(backend)?;
     let inv = inventory::saab_93();
     if json {
-        let report = scan(&mut link, &inv, &mut ());
+        let report = scan(&mut *link, &inv, &mut ());
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
-    println!("{}", Msg::ScanHeader);
-    let report = scan(&mut link, &inv, &mut CliSink);
+    println!(
+        "{}",
+        Msg::ScanHeader {
+            backend: backend_desc(backend)
+        }
+    );
+    let report = scan(&mut *link, &inv, &mut CliSink);
     print_scan_summary(&report, inv.len());
     Ok(())
 }
@@ -333,12 +375,12 @@ fn print_scan_summary(report: &ScanReport, total: usize) {
 }
 
 fn run_identify(backend: Backend, json: bool, module: Option<String>) -> AnyResult<()> {
-    let mut link = open_link(backend);
+    let mut link = open_link(backend)?;
     let inv = inventory::saab_93();
     let targets = match module {
         Some(name) => vec![find_module(&inv, &name)?],
         // Sans argument : les modules présents d'un balayage (silencieux).
-        None => scan(&mut link, &inv, &mut ())
+        None => scan(&mut *link, &inv, &mut ())
             .present()
             .cloned()
             .collect::<Vec<_>>(),
@@ -347,7 +389,7 @@ fn run_identify(backend: Backend, json: bool, module: Option<String>) -> AnyResu
     if json {
         let ids: Vec<ModuleIdentity> = targets
             .iter()
-            .map(|m| identify(&mut link, m, &mut ()))
+            .map(|m| identify(&mut *link, m, &mut ()))
             .collect();
         println!("{}", serde_json::to_string_pretty(&ids)?);
         return Ok(());
@@ -358,20 +400,20 @@ fn run_identify(backend: Backend, json: bool, module: Option<String>) -> AnyResu
         println!("{}", Msg::ScanNonePresent);
     }
     for m in &targets {
-        identify(&mut link, m, &mut CliSink);
+        identify(&mut *link, m, &mut CliSink);
     }
     Ok(())
 }
 
 fn run_dtc(backend: Backend, json: bool) -> AnyResult<()> {
-    let mut link = open_link(backend);
+    let mut link = open_link(backend)?;
     let inv = inventory::saab_93();
-    let present: Vec<ModuleInfo> = scan(&mut link, &inv, &mut ()).present().cloned().collect();
+    let present: Vec<ModuleInfo> = scan(&mut *link, &inv, &mut ()).present().cloned().collect();
 
     if json {
         let reports: Vec<DtcReport> = present
             .iter()
-            .map(|m| read_dtcs(&mut link, m, &mut ()))
+            .map(|m| read_dtcs(&mut *link, m, &mut ()))
             .collect();
         println!("{}", serde_json::to_string_pretty(&reports)?);
         return Ok(());
@@ -382,7 +424,7 @@ fn run_dtc(backend: Backend, json: bool) -> AnyResult<()> {
         println!("{}", Msg::ScanNonePresent);
     }
     for m in &present {
-        read_dtcs(&mut link, m, &mut CliSink);
+        read_dtcs(&mut *link, m, &mut CliSink);
     }
     Ok(())
 }
@@ -393,13 +435,18 @@ fn run_dtc(backend: Backend, json: bool) -> AnyResult<()> {
 /// directement l'ISO-TP : il faut donc ouvrir le P-bus. Aucun mode à effet
 /// (pas de 0x04), uniquement des lectures.
 fn run_obd(backend: Backend, json: bool) -> AnyResult<()> {
-    let mut link = open_link(backend);
-    let readout = read_obd(&mut link)?;
+    let mut link = open_link(backend)?;
+    let readout = read_obd(&mut *link)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&obd_json(&readout))?);
         return Ok(());
     }
-    println!("{}", Msg::ObdHeader);
+    println!(
+        "{}",
+        Msg::ObdHeader {
+            backend: backend_desc(backend)
+        }
+    );
     print_obd(&readout);
     Ok(())
 }
@@ -419,7 +466,7 @@ struct ObdReadout {
 /// Lit l'ECM en OBD-II sur le P-bus. Contrairement à scan/identify/dtc (qui
 /// passent par `sk-session` et ouvrent leurs bus eux-mêmes), on parle ici
 /// directement l'ISO-TP : il faut donc ouvrir le P-bus.
-fn read_obd(link: &mut MockLink) -> AnyResult<ObdReadout> {
+fn read_obd(link: &mut dyn CanLink) -> AnyResult<ObdReadout> {
     link.open(Bus::P)?;
     let chan = IsoTpChannel::new(link, addr::ecm(Bus::P));
     let mut client = ObdClient::new(chan);
@@ -505,7 +552,7 @@ fn print_obd(r: &ObdReadout) {
 /// (sous `--confirm` + garde) ; l'accès sécurité n'est pas dans la mise en
 /// route (CLAUDE.md, docs/SECURITY-ACCESS.md).
 fn run_bringup(backend: Backend, json: bool) -> AnyResult<()> {
-    let mut link = open_link(backend);
+    let mut link = open_link(backend)?;
     let inv = inventory::saab_93();
 
     if json {
@@ -513,8 +560,8 @@ fn run_bringup(backend: Backend, json: bool) -> AnyResult<()> {
         // lecture OBD en échec ne doit PAS avorter la mise en route (le
         // balayage modules a réussi) : on la rapporte comme un champ d'erreur
         // plutôt que de propager, pour que l'agrégat soit toujours émis.
-        let modules = sk_session::bring_up(&mut link, &inv, &mut ());
-        let obd = match read_obd(&mut link) {
+        let modules = sk_session::bring_up(&mut *link, &inv, &mut ());
+        let obd = match read_obd(&mut *link) {
             Ok(r) => obd_json(&r),
             Err(e) => serde_json::json!({ "error": e.to_string() }),
         };
@@ -526,17 +573,22 @@ fn run_bringup(backend: Backend, json: bool) -> AnyResult<()> {
         return Ok(());
     }
 
-    println!("{}", Msg::BringUpHeader);
+    println!(
+        "{}",
+        Msg::BringUpHeader {
+            backend: backend_desc(backend)
+        }
+    );
     println!("{}", Msg::BringUpModulesSection);
     // Les événements (présence, VIN, défauts) sont imprimés par le CliSink,
     // comme pour scan/identify/dtc ; on ajoute le résumé de balayage en fin de
     // section, comme la commande `scan`.
-    let modules = sk_session::bring_up(&mut link, &inv, &mut CliSink);
+    let modules = sk_session::bring_up(&mut *link, &inv, &mut CliSink);
     print_scan_summary(&modules.scan, inv.len());
     println!("{}", Msg::BringUpObdSection);
     // Une mise en route « balaie toute la surface » : un échec OBD est rapporté,
     // il n'avorte pas la commande (contrairement à la commande `obd` autonome).
-    match read_obd(&mut link) {
+    match read_obd(&mut *link) {
         Ok(obd) => print_obd(&obd),
         Err(e) => println!("{}", Msg::BringUpObdError { e: e.to_string() }),
     }
@@ -570,7 +622,7 @@ fn run_clear_dtc(
     module: Option<String>,
     confirm: bool,
 ) -> AnyResult<ExitCode> {
-    let mut link = open_link(backend);
+    let mut link = open_link(backend)?;
     let inv = inventory::saab_93();
     // Sans module, on cible l'ECM (calculateur principal, présent sur le mock) :
     // jamais « tous les modules », une écriture n'est pas un balayage.
@@ -582,7 +634,7 @@ fn run_clear_dtc(
 
     // Simulation (aucune écriture) : montrer ce qui serait effacé, puis s'arrêter.
     if !confirm {
-        let report = read_dtcs(&mut link, &target, &mut ());
+        let report = read_dtcs(&mut *link, &target, &mut ());
         if json {
             let v = serde_json::json!({
                 "module": target.name,
@@ -606,7 +658,7 @@ fn run_clear_dtc(
 
     if json {
         let report = backup_and_clear(
-            &mut link,
+            &mut *link,
             &target,
             root,
             GuardPolicy::default(),
@@ -622,7 +674,7 @@ fn run_clear_dtc(
     println!("{}", Msg::ClearWarn { m: tag.clone() });
     let mut write_sink = CliWriteSink { tag: tag.clone() };
     let report = backup_and_clear(
-        &mut link,
+        &mut *link,
         &target,
         root,
         GuardPolicy::default(),
@@ -870,11 +922,23 @@ mod tests {
     }
 
     #[test]
-    fn j2534_backend_is_refused() {
-        assert!(matches!(
-            parse(&a(&["--backend", "j2534", "scan"])),
-            Err(Msg::BackendUnavailable { .. })
-        ));
+    fn backend_selection() {
+        // j2534 est accepté au parsing (la disponibilité réelle est vérifiée à
+        // l'ouverture, pas ici) ; mock et l'absence donnent le défaut Mock.
+        assert_eq!(
+            parse(&a(&["--backend", "j2534", "scan"])).unwrap().backend,
+            Backend::J2534
+        );
+        assert_eq!(
+            parse(&a(&["--backend=j2534", "scan"])).unwrap().backend,
+            Backend::J2534
+        );
+        assert_eq!(
+            parse(&a(&["--backend", "mock", "scan"])).unwrap().backend,
+            Backend::Mock
+        );
+        assert_eq!(parse(&a(&["scan"])).unwrap().backend, Backend::Mock);
+        // Tout autre nom reste refusé.
         assert!(matches!(
             parse(&a(&["--backend=foo", "scan"])),
             Err(Msg::BackendUnavailable { .. })

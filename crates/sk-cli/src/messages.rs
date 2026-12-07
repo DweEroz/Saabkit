@@ -22,21 +22,26 @@ catalog! {
     NoCommand => "aucune commande indiquée (voir --help)", "no command given (see --help)";
     TooManyArgs { cmd: String } => "trop d'arguments pour la commande « {cmd} » (voir --help)", "too many arguments for command \"{cmd}\" (see --help)";
     UnknownModule { name: String, known: String } => "module inconnu « {name} » ; connus : {known}", "unknown module \"{name}\"; known: {known}";
-    BackendUnavailable { name: String } => "backend « {name} » pas encore disponible ; seul « mock » l'est pour l'instant", "backend \"{name}\" not available yet; only \"mock\" exists for now";
+    BackendUnavailable { name: String } => "backend « {name} » inconnu ; backends : mock, j2534", "unknown backend \"{name}\"; backends: mock, j2534";
+    BackendNeedsWindows => "le backend j2534 exige Windows (pilote DLL SAE J2534)", "the j2534 backend requires Windows (SAE J2534 DLL driver)";
 
     // -------------------------------------------------------------- version / aide
     VersionLine { version: String } => "saabkit {version}", "saabkit {version}";
     Usage =>
-        "saabkit — diagnostic de la Saab 9-3 II (lecture seule par défaut)\n\nUtilisation :\n    saabkit [OPTIONS] <COMMANDE>\n\nCommandes de lecture :\n    scan                balaye l'inventaire, indique présent/absent par module\n    identify [MODULE]   lit le VIN des modules présents (ou du MODULE donné)\n    dtc                 lit et décode les défauts des modules présents\n    obd                 lit l'ECM en OBD-II (régime, vitesse, température, DTC, VIN)\n    bringup             mise en route : enchaîne scan + identify + dtc + obd en une passe\n\nCommande d'écriture :\n    clear-dtc [MODULE]  efface les défauts du MODULE (ECM par défaut). ÉCRIT dans\n                        le calculateur : sans --confirm, montre seulement ce qui\n                        serait effacé (aucune écriture). Avec --confirm : sauvegarde\n                        vérifiée, puis effacement sous garde. CIM hors périmètre.\n\nOptions globales :\n    --confirm           autorise réellement l'écriture de clear-dtc (opt-in)\n    --json              sortie structurée JSON (non traduite)\n    --lang fr|en        langue des messages texte (défaut : environnement, sinon en)\n    --backend mock      backend transport (seul « mock » est disponible ; j2534 à venir)\n    -h, --help          cette aide\n    -V, --version       version\n\nModules : ECM, TCM, CIM, UEC, REC",
-        "saabkit — Saab 9-3 II diagnostics (read-only by default)\n\nUsage:\n    saabkit [OPTIONS] <COMMAND>\n\nRead commands:\n    scan                scan the inventory, report present/absent per module\n    identify [MODULE]   read the VIN of present modules (or of the given MODULE)\n    dtc                 read and decode the faults of present modules\n    obd                 read the ECM over OBD-II (rpm, speed, temperature, DTCs, VIN)\n    bringup             bring-up: run scan + identify + dtc + obd in a single pass\n\nWrite command:\n    clear-dtc [MODULE]  clear the faults of MODULE (ECM by default). WRITES to the\n                        ECU: without --confirm it only shows what would be erased\n                        (no write). With --confirm: verified backup, then clear\n                        under guard. CIM is out of scope.\n\nGlobal options:\n    --confirm           actually allow clear-dtc to write (opt-in)\n    --json              structured JSON output (not translated)\n    --lang fr|en        language of text messages (default: environment, else en)\n    --backend mock      transport backend (only \"mock\" available; j2534 to come)\n    -h, --help          this help\n    -V, --version       version\n\nModules: ECM, TCM, CIM, UEC, REC";
+        "saabkit — diagnostic de la Saab 9-3 II (lecture seule par défaut)\n\nUtilisation :\n    saabkit [OPTIONS] <COMMANDE>\n\nCommandes de lecture :\n    scan                balaye l'inventaire, indique présent/absent par module\n    identify [MODULE]   lit le VIN des modules présents (ou du MODULE donné)\n    dtc                 lit et décode les défauts des modules présents\n    obd                 lit l'ECM en OBD-II (régime, vitesse, température, DTC, VIN)\n    bringup             mise en route : enchaîne scan + identify + dtc + obd en une passe\n\nCommande d'écriture :\n    clear-dtc [MODULE]  efface les défauts du MODULE (ECM par défaut). ÉCRIT dans\n                        le calculateur : sans --confirm, montre seulement ce qui\n                        serait effacé (aucune écriture). Avec --confirm : sauvegarde\n                        vérifiée, puis effacement sous garde. CIM hors périmètre.\n\nOptions globales :\n    --confirm           autorise réellement l'écriture de clear-dtc (opt-in)\n    --json              sortie structurée JSON (non traduite)\n    --lang fr|en        langue des messages texte (défaut : environnement, sinon en)\n    --backend mock|j2534  backend transport (défaut : mock, le simulateur ;\n                        j2534 pilote un boîtier homologué SAE J2534 branché sur\n                        la prise OBD — Windows requis)\n    -h, --help          cette aide\n    -V, --version       version\n\nModules : ECM, TCM, CIM, UEC, REC",
+        "saabkit — Saab 9-3 II diagnostics (read-only by default)\n\nUsage:\n    saabkit [OPTIONS] <COMMAND>\n\nRead commands:\n    scan                scan the inventory, report present/absent per module\n    identify [MODULE]   read the VIN of present modules (or of the given MODULE)\n    dtc                 read and decode the faults of present modules\n    obd                 read the ECM over OBD-II (rpm, speed, temperature, DTCs, VIN)\n    bringup             bring-up: run scan + identify + dtc + obd in a single pass\n\nWrite command:\n    clear-dtc [MODULE]  clear the faults of MODULE (ECM by default). WRITES to the\n                        ECU: without --confirm it only shows what would be erased\n                        (no write). With --confirm: verified backup, then clear\n                        under guard. CIM is out of scope.\n\nGlobal options:\n    --confirm           actually allow clear-dtc to write (opt-in)\n    --json              structured JSON output (not translated)\n    --lang fr|en        language of text messages (default: environment, else en)\n    --backend mock|j2534  transport backend (default: mock, the simulator;\n                        j2534 drives an SAE J2534 compliant interface plugged\n                        into the OBD port — Windows required)\n    -h, --help          this help\n    -V, --version       version\n\nModules: ECM, TCM, CIM, UEC, REC";
 
     // -------------------------------------------------------------- scan
-    ScanHeader => "Balayage de l'inventaire (backend simulé)…", "Scanning inventory (simulated backend)…";
+    ScanHeader { backend: String } => "Balayage de l'inventaire ({backend})…", "Scanning inventory ({backend})…";
     ScanPresent { m: String } => "{m} : présent", "{m}: present";
     ScanAbsent { m: String } => "{m} : absent", "{m}: absent";
     ScanError { m: String, e: String } => "{m} : erreur ({e})", "{m}: error ({e})";
     ScanSummary { present: usize, total: usize } => "{present}/{total} module(s) présent(s).", "{present}/{total} module(s) present.";
     ScanNonePresent => "Aucun module n'a répondu.", "No module answered.";
+
+    // -------------------------------------------------------------- étiquette de backend (en-têtes)
+    BackendDescMock => "backend simulé", "simulated backend";
+    BackendDescJ2534 => "boîtier J2534", "J2534 device";
 
     // -------------------------------------------------------------- identify
     IdentifyHeader => "Identification…", "Identifying…";
@@ -56,7 +61,7 @@ catalog! {
     DtcStateInactive => "inactif", "inactive";
 
     // -------------------------------------------------------------- obd
-    ObdHeader => "Lecture OBD-II (backend simulé)…", "Reading OBD-II (simulated backend)…";
+    ObdHeader { backend: String } => "Lecture OBD-II ({backend})…", "Reading OBD-II ({backend})…";
     ObdRpm { rpm: String } => "Régime moteur : {rpm} tr/min", "Engine speed: {rpm} rpm";
     ObdSpeed { speed: String } => "Vitesse véhicule : {speed} km/h", "Vehicle speed: {speed} km/h";
     ObdCoolant { temp: String } => "Température liquide : {temp} °C", "Coolant temperature: {temp} °C";
@@ -66,7 +71,7 @@ catalog! {
     ObdVin { vin: String } => "VIN : {vin}", "VIN: {vin}";
 
     // -------------------------------------------------------------- bringup (mise en route, lecture seule)
-    BringUpHeader => "Mise en route — diagnostic complet en lecture seule (backend simulé)…", "Bring-up — full read-only diagnostic (simulated backend)…";
+    BringUpHeader { backend: String } => "Mise en route — diagnostic complet en lecture seule ({backend})…", "Bring-up — full read-only diagnostic ({backend})…";
     BringUpModulesSection => "== Modules : balayage, identification, défauts ==", "== Modules: scan, identification, faults ==";
     BringUpObdSection => "== OBD-II (ECM) ==", "== OBD-II (ECM) ==";
     BringUpObdError { e: String } => "OBD-II indisponible ({e}) — le reste de la mise en route tient.", "OBD-II unavailable ({e}) — the rest of the bring-up still stands.";

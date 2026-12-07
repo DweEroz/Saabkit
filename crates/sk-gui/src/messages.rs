@@ -18,7 +18,10 @@ catalog! {
     // ------------------------------------------------------------- fenêtre
     Title => "saabkit", "saabkit";
     Subtitle => "Diagnostic Saab 9-3 II — lecture seule", "Saab 9-3 II diagnostics — read-only";
-    BackendSimulated => "backend : simulé", "backend: simulated";
+    // Libellé du backend actif, affiché en lecture seule dans la barre du haut
+    // (choisi au lancement, jamais basculé à l'exécution).
+    BackendMock => "Simulateur", "Simulator";
+    BackendJ2534 => "Boîtier J2534", "J2534 device";
     // Étiquette du bouton de bascule : montre la langue vers laquelle on bascule
     // (en français, on propose « English » ; en anglais, « Français »).
     LangToggle => "English", "Français";
@@ -35,11 +38,11 @@ catalog! {
     Done => "Terminé.", "Done.";
 
     // ------------------------------------------------------------- en-têtes de résultats
-    ScanHeader => "Balayage de l'inventaire (backend simulé)…", "Scanning inventory (simulated backend)…";
-    IdentifyHeader => "Identification des modules présents (backend simulé)…", "Identifying present modules (simulated backend)…";
-    DtcHeader => "Lecture des défauts des modules présents (backend simulé)…", "Reading faults of present modules (simulated backend)…";
-    ObdHeader => "Lecture OBD-II (backend simulé)…", "Reading OBD-II (simulated backend)…";
-    BringUpHeader => "Mise en route — diagnostic complet en lecture seule (backend simulé)…", "Bring-up — full read-only diagnostic (simulated backend)…";
+    ScanHeader => "Balayage de l'inventaire…", "Scanning inventory…";
+    IdentifyHeader => "Identification des modules présents…", "Identifying present modules…";
+    DtcHeader => "Lecture des défauts des modules présents…", "Reading faults of present modules…";
+    ObdHeader => "Lecture OBD-II…", "Reading OBD-II…";
+    BringUpHeader => "Mise en route — diagnostic complet en lecture seule…", "Bring-up — full read-only diagnostic…";
 
     // ------------------------------------------------------------- présence (scan)
     ScanPresent { m: String } => "{m} : présent", "{m}: present";
@@ -103,11 +106,20 @@ catalog! {
     ClearRefused { e: String } => "ECM : garde refusée, rien n'a été émis ({e}).", "ECM: guard refused, nothing sent ({e}).";
     ClearWriteError { e: String } => "effacement impossible avant toute émission : {e}", "clear impossible before any emission: {e}";
 
+    // ------------------------------------------------------------- ouverture du boîtier J2534
+    // Échec d'ouverture du vrai boîtier (aucun appareil, DLL absente ou KO) :
+    // le thread de travail pousse cette ligne puis termine sans lancer le job et
+    // sans paniquer. Choisi au lancement via `--j2534`.
+    LinkOpenError { e: String } => "Boîtier J2534 indisponible ({e}).", "J2534 device unavailable ({e}).";
+    // `--j2534` demandé sur une cible non-Windows : le binding réel n'existe que
+    // sous Windows (DLL PassThru). Même traitement non fatal que LinkOpenError.
+    LinkWindowsRequired => "Le boîtier J2534 exige Windows.", "The J2534 device requires Windows.";
+
     // ------------------------------------------------------------- aide / version / erreurs d'arguments
     VersionLine { version: String } => "saabkit-gui {version}", "saabkit-gui {version}";
     Usage =>
-        "saabkit-gui — interface graphique du diagnostic Saab 9-3 II (lecture seule)\n\nUtilisation :\n    saabkit-gui [OPTIONS]\n\nOptions :\n    --mock          backend simulé (défaut ; seul « mock » existe pour l'instant)\n    --lang fr|en    langue de l'interface (défaut : environnement, sinon en)\n    -h, --help      cette aide\n    -V, --version   version\n\nLa fenêtre offre cinq opérations de lecture seule : « Balayer »,\n« Identifier », « Défauts », « OBD-II » et « Mise en route ».",
-        "saabkit-gui — graphical interface for Saab 9-3 II diagnostics (read-only)\n\nUsage:\n    saabkit-gui [OPTIONS]\n\nOptions:\n    --mock          simulated backend (default; only \"mock\" exists for now)\n    --lang fr|en    interface language (default: environment, else en)\n    -h, --help      this help\n    -V, --version   version\n\nThe window offers five read-only operations: \"Scan\", \"Identify\",\n\"Faults\", \"OBD-II\" and \"Bring-up\".";
+        "saabkit-gui — interface graphique du diagnostic Saab 9-3 II (lecture seule)\n\nUtilisation :\n    saabkit-gui [OPTIONS]\n\nOptions :\n    --mock          backend simulé (défaut)\n    --j2534         vrai boîtier de diagnostic PassThru J2534 (Windows)\n    --lang fr|en    langue de l'interface (défaut : environnement, sinon en)\n    -h, --help      cette aide\n    -V, --version   version\n\nLa fenêtre offre cinq opérations de lecture seule : « Balayer »,\n« Identifier », « Défauts », « OBD-II » et « Mise en route ».",
+        "saabkit-gui — graphical interface for Saab 9-3 II diagnostics (read-only)\n\nUsage:\n    saabkit-gui [OPTIONS]\n\nOptions:\n    --mock          simulated backend (default)\n    --j2534         real J2534 PassThru diagnostic device (Windows)\n    --lang fr|en    interface language (default: environment, else en)\n    -h, --help      this help\n    -V, --version   version\n\nThe window offers five read-only operations: \"Scan\", \"Identify\",\n\"Faults\", \"OBD-II\" and \"Bring-up\".";
     UnknownArg { a: String } => "argument inconnu « {a} » (voir --help)", "unknown argument \"{a}\" (see --help)";
     RunError { e: String } => "impossible d'ouvrir la fenêtre : {e}", "could not open the window: {e}";
 }

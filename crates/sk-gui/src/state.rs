@@ -15,6 +15,28 @@ use crate::i18n::{self, t, Lang};
 use crate::messages::Msg;
 use crate::worker::Job;
 
+/// Backend de transport choisi **au lancement** (jamais changé en cours
+/// d'exécution, comme le CLI). Le défaut est le simulateur ; `J2534` ouvre un
+/// vrai boîtier de diagnostic (voir worker.rs).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Backend {
+    /// Câble et voiture simulés (`MockLink::saab_93`). Défaut.
+    #[default]
+    Mock,
+    /// Vrai boîtier PassThru J2534 (`DllPassThru` + `J2534Link`, Windows).
+    J2534,
+}
+
+impl Backend {
+    /// Le libellé lecture seule affiché dans la barre du haut.
+    pub fn label(self) -> Msg {
+        match self {
+            Backend::Mock => Msg::BackendMock,
+            Backend::J2534 => Msg::BackendJ2534,
+        }
+    }
+}
+
 /// Ce que l'interface demande quand l'utilisateur appuie sur un bouton. Toutes
 /// les opérations sont en **lecture seule** (aucune écriture, pas de 0x27).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +99,8 @@ pub const ACTIONS: [Action; 5] = [
 pub struct AppState {
     /// Langue de l'interface (miroir de la langue globale d'i18n).
     pub lang: Lang,
+    /// Backend de transport actif, fixé au lancement (lecture seule côté UI).
+    pub backend: Backend,
     /// Une opération est en cours (boutons désactivés).
     pub running: bool,
     /// Les lignes de journal affichées dans le panneau central.
@@ -89,9 +113,10 @@ pub struct AppState {
 }
 
 impl AppState {
-    pub fn new(lang: Lang) -> Self {
+    pub fn new(lang: Lang, backend: Backend) -> Self {
         Self {
             lang,
+            backend,
             running: false,
             log: Vec::new(),
             confirm_clear: false,
@@ -160,7 +185,7 @@ mod tests {
 
     #[test]
     fn toggle_flips_language() {
-        let mut s = AppState::new(Lang::En);
+        let mut s = AppState::new(Lang::En, Backend::Mock);
         assert_eq!(s.lang, Lang::En);
         s.toggle_lang();
         assert_eq!(s.lang, Lang::Fr);
@@ -170,7 +195,7 @@ mod tests {
 
     #[test]
     fn begin_clears_log_and_marks_running_then_finish() {
-        let mut s = AppState::new(Lang::En);
+        let mut s = AppState::new(Lang::En, Backend::Mock);
         s.push("vieille ligne".into());
         assert_eq!(s.log.len(), 1);
 
@@ -191,7 +216,7 @@ mod tests {
         // confirmation : aucune opération ne démarre (running reste faux, le
         // journal n'est pas touché). L'écriture a son propre chemin (begin_clear
         // → Job::ClearDtc), jamais déclenché ici.
-        let mut s = AppState::new(Lang::En);
+        let mut s = AppState::new(Lang::En, Backend::Mock);
         s.push("ligne".into());
         s.request_clear_confirm();
         assert!(s.confirm_clear, "le clic doit demander la confirmation");
@@ -208,7 +233,7 @@ mod tests {
     fn begin_clear_closes_the_modal_and_marks_running() {
         // « Confirmer l'effacement » : la modale se referme, l'opération passe
         // en cours et le journal démarre sur l'avertissement d'écriture.
-        let mut s = AppState::new(Lang::En);
+        let mut s = AppState::new(Lang::En, Backend::Mock);
         s.request_clear_confirm();
         s.begin_clear();
         assert!(!s.confirm_clear, "begin_clear referme la modale");
@@ -226,11 +251,23 @@ mod tests {
     fn clear_confirm_is_ignored_while_running() {
         // Pendant un job (bouton désactivé), une demande de confirmation est
         // sans effet : on n'empile pas une écriture sur une opération en cours.
-        let mut s = AppState::new(Lang::En);
+        let mut s = AppState::new(Lang::En, Backend::Mock);
         s.begin(Action::Scan);
         assert!(s.running);
         s.request_clear_confirm();
         assert!(!s.confirm_clear);
+    }
+
+    #[test]
+    fn backend_defaults_to_mock_and_has_a_label() {
+        // Le défaut reste le simulateur (comportement inchangé au lancement).
+        assert_eq!(Backend::default(), Backend::Mock);
+        // Le backend mémorisé par l'état est celui passé au lancement.
+        let s = AppState::new(Lang::En, Backend::J2534);
+        assert_eq!(s.backend, Backend::J2534);
+        // Chaque backend a un libellé (pas de panique de rendu) ; les deux
+        // libellés diffèrent.
+        assert_ne!(Backend::Mock.label(), Backend::J2534.label());
     }
 
     #[test]
