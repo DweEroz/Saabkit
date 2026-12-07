@@ -11,6 +11,7 @@ members = [
     "crates/sk-session",
     "crates/sk-write",
     "crates/sk-cli",
+    "crates/sk-gui",
 ]
 
 [workspace.package]

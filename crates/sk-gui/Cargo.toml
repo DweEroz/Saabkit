@@ -1,0 +1,31 @@
+[package]
+name = "sk-gui"
+description = "Interface graphique de saabkit (egui/eframe) : diagnostic lecture seule de la Saab 9-3 II, au-dessus des mêmes crates que le CLI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+# eframe/egui 0.36 exigent Rust 1.95 ; les autres crates du dépôt gardent le
+# minimum du workspace (1.85). Divergence voulue et isolée à ce binaire : seule
+# la GUI tire eframe, donc seule elle doit relever son plancher de version.
+rust-version = "1.95"
+
+[[bin]]
+name = "saabkit-gui"
+path = "src/main.rs"
+
+[dependencies]
+# Logique métier lecture seule partagée avec le CLI : scan / bring-up, la table
+# des calculateurs (`inventory::saab_93`) et les `Event` mis en forme par le
+# GuiSink. La GUI ne fait que fenêtre, i18n et transmission au thread.
+sk-session.workspace = true
+# Backend transport simulé (`MockLink::saab_93`) : seul backend disponible en
+# v1 (pas de J2534 encore). La GUI n'ouvre jamais un vrai câble.
+sk-transport.workspace = true
+# Fenêtre, saisie et rendu en Rust pur (MIT OR Apache-2.0). Sans features par
+# défaut : rendu OpenGL (glow) seulement et polices embarquées. Pas de wgpu,
+# accesskit, x11/wayland pour la v1 : empreinte minimale, Windows d'abord ; le
+# repli wgpu (et le reste) viendra dans une tâche ultérieure.
+eframe = { version = "0.36", default-features = false, features = [
+    "default_fonts",
+    "glow",
+] }
