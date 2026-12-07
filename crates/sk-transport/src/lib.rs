@@ -23,10 +23,14 @@
 
 pub mod isotp;
 pub mod j2534;
+pub mod j2534_dll;
 pub mod mock;
 
 pub use isotp::{FlowStatus, IsoTpChannel, IsoTpConfig, IsoTpError, IsoTpParams, Pci};
 pub use j2534::{J2534Link, PassThru, PassThruMsg};
+#[cfg(windows)]
+pub use j2534_dll::{enumerate_installed, DllPassThru};
+pub use j2534_dll::{J2534Device, J2534Status, PassThruMsgC};
 pub use mock::MockLink;
 
 use std::fmt;

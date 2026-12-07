@@ -6,3 +6,15 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+
+[target.'cfg(windows)'.dependencies]
+# Chargement au runtime, par chemin, de la DLL J2534 du fabricant (pas de
+# liaison à la compilation). Approche Rust établie pour J2534 (la crate
+# `j2534` 0.3.1 l'utilise, citée dans j2534.rs). Licence ISC (permissive,
+# compatible AGPL-3.0). Provenance : https://crates.io/crates/libloading.
+libloading = "0.8"
+# Énumération des appareils J2534 installés dans le registre
+# (HKLM\SOFTWARE\PassThruSupport.04.04). Licence MIT (compatible AGPL-3.0).
+# Même crate et version que bimmerkit (bk-transport). Provenance :
+# https://crates.io/crates/winreg.
+winreg = "0.56"
