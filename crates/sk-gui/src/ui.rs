@@ -54,39 +54,29 @@ impl GuiApp {
     /// n'est atteint qu'après le clic « Confirmer l'effacement » de la modale,
     /// jamais au seul clic sur le bouton « Effacer les défauts ».
     fn launch_clear(&mut self, ctx: &egui::Context) {
+        // On ne spawne l'écriture que si `begin_clear` a réellement démarré :
+        // si un job tourne déjà, la garde `!running` refuse, et aucun second
+        // `Job::ClearDtc` ne part (ni n'écrase `self.rx`).
+        if !self.state.begin_clear() {
+            return;
+        }
         let (tx, rx) = std::sync::mpsc::channel();
-        self.state.begin_clear();
         worker::spawn(Job::ClearDtc, self.state.backend, tx);
         self.rx = Some(rx);
         ctx.request_repaint();
     }
 
-    /// Draine le canal du travail (non bloquant) : chaque ligne va au journal,
-    /// `Done` termine l'opération et referme le canal.
+    /// Draine le canal du travail (non bloquant) puis lâche le récepteur quand
+    /// l'opération est finie. Toute la machine à états du canal (push des lignes,
+    /// signaux de connexion, `Done`, canal clos) vit hors egui dans
+    /// [`AppState::drain`], testée sans fenêtre ; ici on ne gère que
+    /// l'appartenance du `Receiver`.
     fn drain(&mut self) {
-        let Some(rx) = &self.rx else { return };
-        loop {
-            match rx.try_recv() {
-                Ok(WorkerMsg::Line(line)) => self.state.push(line),
-                // Signaux de connexion du boîtier : ils ne vont pas au journal,
-                // ils mettent à jour l'état affiché par la barre du haut.
-                Ok(WorkerMsg::LinkOpened) => self.state.link_opened(),
-                Ok(WorkerMsg::LinkOpenFailed) => self.state.link_failed(),
-                Ok(WorkerMsg::Done) => self.state.finish(),
-                // Canal vide pour l'instant : on sortira et on re-sondera à la
-                // prochaine frame.
-                Err(std::sync::mpsc::TryRecvError::Empty) => break,
-                // Thread disparu sans avoir émis `Done` (panique improbable
-                // d'un futur backend non-mock) : on termine proprement plutôt
-                // que de rester figé sur « En cours… » et de repeindre en vain.
-                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                    self.state.finish();
-                    break;
-                }
-            }
-        }
-        if !self.state.running {
-            self.rx = None;
+        // On sort le récepteur pour pouvoir emprunter `self.state` en mutable
+        // pendant qu'on le lit ; on le remet si l'opération n'est pas finie.
+        let Some(rx) = self.rx.take() else { return };
+        if !self.state.drain(&rx) {
+            self.rx = Some(rx);
         }
     }
 }

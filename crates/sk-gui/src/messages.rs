@@ -59,6 +59,14 @@ catalog! {
     ScanPresent { m: String } => "{m} : présent", "{m}: present";
     ScanAbsent { m: String } => "{m} : absent", "{m}: absent";
     ScanError { m: String, e: String } => "{m} : erreur ({e})", "{m}: error ({e})";
+    // Résumé de balayage et cas « aucun module », repris mot pour mot du
+    // catalogue de sk-cli (crates/sk-cli/src/messages.rs : ScanSummary /
+    // ScanNonePresent) pour que CLI et GUI disent la même chose. Émis en fin de
+    // balayage ET de mise en route (parité avec `print_scan_summary` du CLI) :
+    // le décompte « présents/total » de l'inventaire, précédé d'une ligne dédiée
+    // quand aucun module n'a répondu.
+    ScanSummary { present: usize, total: usize } => "{present}/{total} module(s) présent(s).", "{present}/{total} module(s) present.";
+    ScanNonePresent => "Aucun module n'a répondu.", "No module answered.";
 
     // ------------------------------------------------------------- identification (VIN)
     IdentVin { m: String, vin: String } => "{m} : VIN {vin}", "{m}: VIN {vin}";

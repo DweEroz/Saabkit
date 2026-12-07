@@ -22,7 +22,7 @@ use sk_coding::guard::GuardPolicy;
 use sk_obd::services::pid;
 use sk_obd::{addr, CurrentData, DtcList, ObdClient, PidValue};
 use sk_session::inventory::{self, ModuleId, ModuleInfo};
-use sk_session::{bring_up, identify, read_dtcs, scan};
+use sk_session::{bring_up, identify, read_dtcs, scan, ScanReport};
 use sk_transport::{Bus, CanLink, IsoTpChannel, MockLink};
 // Le binding réel du boîtier n'existe que sous Windows (DLL PassThru 32/64 bits).
 #[cfg(windows)]
@@ -66,7 +66,10 @@ pub fn run_job(job: Job, link: &mut dyn CanLink, sink: &mut GuiSink) {
     let inv = inventory::saab_93();
     match job {
         Job::Scan => {
-            scan(link, &inv, sink);
+            let report = scan(link, &inv, sink);
+            // Parité avec `saabkit scan` : après les lignes de présence par
+            // module, un résumé « présents/total » (et le cas « aucun module »).
+            push_scan_summary(sink, &report, inv.len());
         }
         Job::Identify => {
             // Sans module ciblé : les présents d'un balayage silencieux (sink
@@ -89,17 +92,34 @@ pub fn run_job(job: Job, link: &mut dyn CanLink, sink: &mut GuiSink) {
             emit_obd(link, sink, |e| Msg::ObdError { e });
         }
         Job::BringUp => {
-            bring_up(link, &inv, sink);
-            // Parité avec `saabkit bringup` : on enchaîne le relevé OBD-II de
-            // l'ECM, précédé de son en-tête de section. Un échec OBD n'avorte
-            // pas la mise en route, et le message le dit (« le reste tient »),
-            // comme le CLI (voir `emit_obd`).
+            let report = bring_up(link, &inv, sink);
+            // Parité avec `saabkit bringup` : le résumé de balayage clôt la
+            // section « modules » (comme la commande `scan`), AVANT la section
+            // OBD-II — même ordre que `run_bringup` du CLI (print_scan_summary
+            // puis la section OBD).
+            push_scan_summary(sink, &report.scan, inv.len());
+            // On enchaîne le relevé OBD-II de l'ECM, précédé de son en-tête de
+            // section. Un échec OBD n'avorte pas la mise en route, et le message
+            // le dit (« le reste tient »), comme le CLI (voir `emit_obd`).
             sink.push_msg(Msg::ObdSectionHeader);
             emit_obd(link, sink, |e| Msg::BringUpObdError { e });
         }
         Job::ClearDtc => clear_ecm_dtc(link, &inv, sink),
     }
     let _ = sink.tx.send(WorkerMsg::Done);
+}
+
+/// Pousse le résumé de balayage, parité mot pour mot avec `print_scan_summary`
+/// du CLI (`crates/sk-cli/src/main.rs`) : une ligne dédiée quand aucun module
+/// n'a répondu, puis le décompte « présents/total ». Partagé par [`Job::Scan`]
+/// et [`Job::BringUp`], comme le CLI partage `print_scan_summary` entre `scan`
+/// et `bringup`. Logique hors egui (testée sur le backend simulé).
+fn push_scan_summary(sink: &mut GuiSink, report: &ScanReport, total: usize) {
+    let present = report.present().count();
+    if present == 0 {
+        sink.push_msg(Msg::ScanNonePresent);
+    }
+    sink.push_msg(Msg::ScanSummary { present, total });
 }
 
 // ----------------------------------------------------------------------------
@@ -401,21 +421,81 @@ mod tests {
         assert!(done, "le job doit se terminer par Done");
         assert_eq!(
             lines,
-            inventory::saab_93().len(),
-            "le balayage via le lien boxé couvre tout l'inventaire"
+            inventory::saab_93().len() + 1,
+            "le balayage via le lien boxé couvre tout l'inventaire, plus le résumé"
         );
     }
 
     #[test]
-    fn scan_reports_every_inventory_module() {
+    fn scan_reports_every_inventory_module_then_a_summary() {
+        let inv_len = inventory::saab_93().len();
         let lines = run_and_collect(Job::Scan);
-        // Une ligne de présence par module de l'inventaire (5 pour la 9-3 II).
-        assert_eq!(lines.len(), inventory::saab_93().len());
+        // Une ligne de présence par module de l'inventaire (5 pour la 9-3 II),
+        // puis une ligne de résumé (parité avec `saabkit scan`).
+        assert_eq!(lines.len(), inv_len + 1);
         // ECM et UEC sont simulés présents : leur étiquette apparaît.
         assert!(lines.iter().any(|l| l.contains("ECM")));
         assert!(lines.iter().any(|l| l.contains("UEC")));
         // CIM figure aussi dans l'inventaire (lu, jamais écrit).
         assert!(lines.iter().any(|l| l.contains("CIM")));
+        // La dernière ligne est le résumé : 2 présents (ECM, UEC) sur le total.
+        // Jeton neutre « 2/5 » (chiffres), identique dans les deux langues.
+        assert!(
+            lines.last().unwrap().contains(&format!("2/{inv_len}")),
+            "la dernière ligne est le résumé de balayage « présents/total » ; lignes : {lines:?}"
+        );
+    }
+
+    #[test]
+    fn scan_on_empty_link_reports_none_present_then_summary() {
+        // Aucun calculateur : chaque sonde « absent », puis la ligne dédiée
+        // « aucun module » et le résumé « 0/total » (parité avec le cas
+        // `ScanNonePresent` du CLI). On ne teste pas le texte (langue globale
+        // partagée entre tests), seulement le jeton neutre « 0/total » et le
+        // compte de lignes.
+        let (tx, rx) = mpsc::channel();
+        let mut link = MockLink::new();
+        let mut sink = GuiSink::new(tx);
+        run_job(Job::Scan, &mut link, &mut sink);
+        drop(sink);
+
+        let lines: Vec<String> = std::iter::from_fn(|| rx.try_recv().ok())
+            .filter_map(|m| match m {
+                WorkerMsg::Line(l) => Some(l),
+                _ => None,
+            })
+            .collect();
+        let inv_len = inventory::saab_93().len();
+        // Présences (toutes absentes) + ligne « aucun module » + résumé.
+        assert_eq!(
+            lines.len(),
+            inv_len + 2,
+            "présences + « aucun module » + résumé ; lignes : {lines:?}"
+        );
+        assert!(
+            lines.iter().any(|l| l.contains(&format!("0/{inv_len}"))),
+            "le résumé « 0/total » attendu quand rien ne répond ; lignes : {lines:?}"
+        );
+    }
+
+    #[test]
+    fn bringup_emits_scan_summary_before_obd_section() {
+        // Parité avec `saabkit bringup` : le résumé de balayage clôt les modules
+        // AVANT la section OBD-II (même ordre que le CLI). 2 présents (ECM, UEC).
+        let inv_len = inventory::saab_93().len();
+        let lines = run_and_collect(Job::BringUp);
+        let summary_idx = lines
+            .iter()
+            .position(|l| l.contains(&format!("2/{inv_len}")))
+            .expect("bring-up doit émettre le résumé de balayage « présents/total »");
+        let obd_idx = lines
+            .iter()
+            .position(|l| l.contains("850"))
+            .expect("bring-up doit enchaîner le relevé OBD (régime 850)");
+        assert!(
+            summary_idx < obd_idx,
+            "le résumé de balayage précède la section OBD (parité CLI) ; lignes : {lines:?}"
+        );
     }
 
     #[test]

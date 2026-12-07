@@ -12,8 +12,10 @@
 //! `enum Action` décrivant ce que l'UI demande.
 
 use crate::i18n::{self, t, Lang};
+use crate::link::WorkerMsg;
 use crate::messages::Msg;
 use crate::worker::Job;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 /// Backend de transport choisi **au lancement** (jamais changé en cours
 /// d'exécution, comme le CLI). Le défaut est le simulateur ; `J2534` ouvre un
@@ -225,17 +227,77 @@ impl AppState {
     /// pose l'avertissement d'écriture et passe en « en cours ». L'UI lance
     /// ensuite le travail de fond [`crate::worker::Job::ClearDtc`] (qui est le
     /// seul à appeler `sk_write::backup_and_clear`).
-    pub fn begin_clear(&mut self) {
+    ///
+    /// Défense en profondeur : sans effet si une opération tourne déjà (même
+    /// garde `!running` que [`request_clear_confirm`]). En flux normal, la modale
+    /// egui bloque déjà le fond ; cette garde est une seconde ligne, pour qu'aucun
+    /// second job (lecture ou effacement) ne puisse démarrer pendant qu'un job
+    /// tourne, indépendamment de la modale.
+    ///
+    /// Renvoie `true` si l'écriture a réellement démarré, `false` si elle a été
+    /// refusée (un job tournait déjà). L'appelant ([`crate::ui`]) ne doit lancer
+    /// le travail de fond [`crate::worker::Job::ClearDtc`] que lorsque `true` est
+    /// renvoyé : c'est ce qui rend la garde effective sur l'émission, pas seulement
+    /// sur l'état.
+    #[must_use]
+    pub fn begin_clear(&mut self) -> bool {
+        if self.running {
+            return false;
+        }
         self.confirm_clear = false;
         self.running = true;
         self.log.clear();
         self.log.push(t(Msg::ClearConfirmPrompt));
+        true
+    }
+
+    /// Applique un message du thread de travail à l'état. Logique hors egui,
+    /// extraite de l'ancien `GuiApp::drain` (ui.rs) : chaque ligne va au journal,
+    /// les signaux de connexion du boîtier mettent à jour [`Self::link_state`]
+    /// (ils ne vont PAS au journal), et [`WorkerMsg::Done`] termine l'opération.
+    fn apply(&mut self, msg: WorkerMsg) {
+        match msg {
+            WorkerMsg::Line(line) => self.push(line),
+            WorkerMsg::LinkOpened => self.link_opened(),
+            WorkerMsg::LinkOpenFailed => self.link_failed(),
+            WorkerMsg::Done => self.finish(),
+        }
+    }
+
+    /// Draine (sans bloquer) tous les messages disponibles du canal du worker et
+    /// les applique à l'état. Machine à états du canal extraite de l'ancien
+    /// `GuiApp::drain` (ui.rs), ici hors egui et donc testable :
+    ///
+    /// - chaque message disponible est appliqué via [`Self::apply`] ;
+    /// - canal vide ([`TryRecvError::Empty`]) : on s'arrête, on re-sondera au
+    ///   prochain rendu ;
+    /// - canal clos sans `Done` ([`TryRecvError::Disconnected`], thread disparu) :
+    ///   on termine quand même l'opération ([`Self::finish`]) plutôt que de
+    ///   rester figé sur « en cours ».
+    ///
+    /// Rend `true` si l'UI peut lâcher le récepteur (plus aucune opération en
+    /// cours : canal épuisé par un `Done` ou clos), `false` s'il faut le garder
+    /// et re-sonder au prochain rendu. Comportement identique à l'ancien
+    /// `GuiApp::drain` ; seule l'appartenance du `Receiver` reste côté UI.
+    pub fn drain(&mut self, rx: &Receiver<WorkerMsg>) -> bool {
+        loop {
+            match rx.try_recv() {
+                Ok(msg) => self.apply(msg),
+                Err(TryRecvError::Empty) => break,
+                Err(TryRecvError::Disconnected) => {
+                    self.finish();
+                    break;
+                }
+            }
+        }
+        !self.running
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc;
 
     #[test]
     fn toggle_flips_language() {
@@ -289,7 +351,10 @@ mod tests {
         // en cours et le journal démarre sur l'avertissement d'écriture.
         let mut s = AppState::new(Lang::En, Backend::Mock);
         s.request_clear_confirm();
-        s.begin_clear();
+        assert!(
+            s.begin_clear(),
+            "hors opération, begin_clear démarre (true)"
+        );
         assert!(!s.confirm_clear, "begin_clear referme la modale");
         assert!(s.running);
         assert_eq!(
@@ -352,6 +417,130 @@ mod tests {
             Msg::BackendMock,
             "le simulateur garde son libellé quel que soit l'état de lien"
         );
+    }
+
+    #[test]
+    fn begin_clear_is_ignored_while_a_job_runs() {
+        // Défense en profondeur : si une opération tourne déjà, begin_clear ne
+        // lance aucun second job — il ne vide pas le journal ni ne ré-arme « en
+        // cours ». En flux normal la modale bloque déjà le fond ; cette garde est
+        // une seconde ligne, pour qu'une éventuelle régression de la modale ne
+        // puisse pas superposer une écriture (ou toute relance) à un job en cours.
+        let mut s = AppState::new(Lang::En, Backend::Mock);
+        s.begin(Action::Scan);
+        s.push("ligne d'un scan en cours".into());
+        let log_before = s.log.clone();
+
+        assert!(
+            !s.begin_clear(),
+            "begin_clear refuse (false) tant qu'un job tourne, pour que \
+             launch_clear ne spawne aucune écriture"
+        );
+        assert!(s.running, "l'opération en cours n'est pas perturbée");
+        assert_eq!(
+            s.log, log_before,
+            "begin_clear ne vide pas le journal d'un job déjà en cours"
+        );
+
+        // Et le chemin normal reste intact : hors opération, begin_clear démarre
+        // et renvoie `true` (l'UI peut alors lancer l'écriture).
+        s.finish();
+        assert!(
+            s.begin_clear(),
+            "hors opération, begin_clear démarre bien l'écriture et renvoie true"
+        );
+        assert!(s.running, "begin_clear a bien armé l'opération");
+    }
+
+    #[test]
+    fn drain_applies_lines_then_done_and_releases_receiver() {
+        // La logique extraite de ui.rs : les lignes vont au journal, Done termine
+        // l'opération, et drain rend `true` (canal épuisé, op finie → l'UI peut
+        // lâcher le récepteur).
+        let mut s = AppState::new(Lang::En, Backend::Mock);
+        s.begin(Action::Scan); // running = true, journal = en-tête seul
+        let (tx, rx) = mpsc::channel();
+        tx.send(WorkerMsg::Line("une ligne".into())).unwrap();
+        tx.send(WorkerMsg::Line("deux".into())).unwrap();
+        tx.send(WorkerMsg::Done).unwrap();
+
+        let release = s.drain(&rx);
+        assert!(!s.running, "Done termine l'opération");
+        assert!(
+            release,
+            "canal épuisé et op finie : l'UI peut lâcher le récepteur"
+        );
+        assert!(s.log.iter().any(|l| l == "une ligne"));
+        assert!(s.log.iter().any(|l| l == "deux"));
+    }
+
+    #[test]
+    fn drain_without_done_keeps_running_and_receiver() {
+        // Sans Done, l'opération continue : drain rend `false` (l'UI garde le
+        // récepteur et re-sondera au prochain rendu). `tx` reste vivant, donc le
+        // canal rend Empty (et non Disconnected).
+        let mut s = AppState::new(Lang::En, Backend::Mock);
+        s.begin(Action::Scan);
+        let (tx, rx) = mpsc::channel();
+        tx.send(WorkerMsg::Line("partiel".into())).unwrap();
+
+        let release = s.drain(&rx);
+        assert!(s.running, "sans Done l'opération n'est pas terminée");
+        assert!(
+            !release,
+            "canal non clos et op en cours : garder le récepteur"
+        );
+        assert!(s.log.iter().any(|l| l == "partiel"));
+        drop(tx); // `tx` devait rester en vie jusqu'ici (sinon Disconnected)
+    }
+
+    #[test]
+    fn drain_on_disconnected_channel_finishes_without_done() {
+        // Thread disparu sans avoir émis Done (panique improbable d'un futur
+        // backend non-mock) : drain termine quand même proprement plutôt que de
+        // rester figé sur « en cours », et rend `true`.
+        let mut s = AppState::new(Lang::En, Backend::Mock);
+        s.begin(Action::Scan);
+        let (tx, rx) = mpsc::channel::<WorkerMsg>();
+        drop(tx); // canal clos, aucun Done reçu
+
+        let release = s.drain(&rx);
+        assert!(
+            !s.running,
+            "un canal clos sans Done termine quand même l'opération"
+        );
+        assert!(release, "op finie : l'UI peut lâcher le récepteur");
+    }
+
+    #[test]
+    fn drain_routes_link_signals_to_state_not_log() {
+        // Les signaux de connexion du boîtier mettent à jour link_state et ne
+        // vont PAS au journal (seul l'en-tête du begin y figure).
+        let mut s = AppState::new(Lang::En, Backend::J2534);
+        s.begin(Action::Scan);
+        assert_eq!(s.link_state, LinkState::NotConnected);
+
+        let (tx, rx) = mpsc::channel();
+        tx.send(WorkerMsg::LinkOpened).unwrap();
+        let release = s.drain(&rx);
+        assert_eq!(s.link_state, LinkState::Connected);
+        assert_eq!(
+            s.log.len(),
+            1,
+            "un signal de connexion n'ajoute pas de ligne"
+        );
+        assert!(s.running, "LinkOpened n'est pas un Done : l'op continue");
+        assert!(!release);
+
+        tx.send(WorkerMsg::LinkOpenFailed).unwrap();
+        s.drain(&rx);
+        assert_eq!(s.link_state, LinkState::Unavailable);
+        assert_eq!(
+            s.log.len(),
+            1,
+            "un échec de connexion n'ajoute pas de ligne"
+        );
+        drop(tx);
     }
 
     #[test]
