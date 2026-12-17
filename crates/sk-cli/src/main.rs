@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! `saabkit` : interface en ligne de commande des opérations de **lecture
 //! seule** de la phase 2 (`scan`, `identify`, `dtc`, `obd`, et la mise en
 //! route `bringup` qui les enchaîne), au-dessus de `sk-session`. Le backend

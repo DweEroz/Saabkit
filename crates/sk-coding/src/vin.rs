@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 // Porté de bimmerkit bk-session/capture.rs (vin_runs, mask_vin) (commit
 // 41dcddc, AGPL-3.0).
 //! VIN masking for the manifest's display field. Only the `vin` field of a

@@ -15,7 +15,7 @@ décrit la **structure** d'un algorithme publiquement documenté et on cite sa
 provenance ; les **constantes réelles** se reconstruisent depuis des paires
 graine/clé capturées, elles ne se copient pas. Les sources **GPL** (Scapy
 GPL-2.0-only, `ecu_diagnostics` GPL-3.0-only) se lisent comme des **faits**,
-elles ne s'incorporent pas dans nos binaires AGPL ; le code réellement repris
+elles ne s'incorporent pas dans nos binaires MPL-2.0 ; le code réellement repris
 vient de sources **MIT/Apache** (gocan, libautomotive, automotive_diag) avec
 provenance en commentaire.
 
@@ -129,8 +129,8 @@ s'enferme dehors. (Doctrine déjà posée dans `SECURITY-ACCESS.md`.)
 
 Aucune crate Rust ne fait GMLAN ni Trionic/Saab — `sk-gmlan` + `sk-seckey`
 restent à écrire. Pour les **faits** (logique 0x27/NRC UDS) : `ecu_diagnostics`
-(GPL-3.0, lire seulement). Pour le **code repris** (compatibles AGPL, avec
-provenance) : `libautomotive` (MIT, API seed/key par closure),
+(GPL-3.0, lire seulement). Pour le **code repris** (compatibles MPL-2.0 :
+MIT/Apache, avec provenance) : `libautomotive` (MIT, API seed/key par closure),
 `automotive_diag` (MIT/Apache, enums SID/NRC). Patron retenu pour `sk-seckey` :
 **fonction pure `compute_key(seed, level) -> key`** + (plus tard, ailleurs, sous
 garde) un client qui gère requestSeed/sendKey/NRC.

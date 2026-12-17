@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Dessin avec egui : une barre du haut (titre, sous-titre, libellé du backend
 //! actif « Simulateur »/« Boîtier J2534 » en lecture seule, bascule de langue),
 //! un panneau gauche avec les boutons des opérations de lecture seule

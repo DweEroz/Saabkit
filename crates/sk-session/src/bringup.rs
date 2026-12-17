@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Séquence de **mise en route** (« bring-up ») : enchaîne, en une passe, tout
 //! le diagnostic de **lecture seule** de la phase 2. Le jour où le câble est
 //! branché, une seule commande balaie toute la surface diagnostique et rend un

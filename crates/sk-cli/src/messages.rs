@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Tous les messages destinés à l'utilisateur de `saabkit`, en français et en
 //! anglais.
 //!

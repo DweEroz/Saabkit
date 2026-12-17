@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 // Porté de bimmerkit bk-coding/sha256.rs (commit 41dcddc, AGPL-3.0).
 //! SHA-256 (FIPS 180-4), for the `SHA256SUMS` file of a backup bundle.
 //!

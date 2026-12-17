@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Client OBD-II au-dessus d'un [`sk_transport::IsoTpChannel`].
 //!
 //! Forme reprise du client GMLAN de saabkit (`sk_gmlan::client`) : le client

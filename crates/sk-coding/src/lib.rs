@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Doctrine d'écriture de saabkit : **aucune écriture vers un calculateur
 //! sans sauvegarde vérifiée au préalable** (docs/SECURITY-ACCESS.md, règle 1
 //! ; CLAUDE.md). Trois briques, portées de `bk-coding` de bimmerkit :

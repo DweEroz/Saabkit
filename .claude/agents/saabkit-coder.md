@@ -1,6 +1,6 @@
 ---
 name: saabkit-coder
-description: Codeur du projet saabkit (diagnostic libre Saab 9-3 II, Rust, AGPL-3.0). À utiliser pour implémenter une tâche de code bornée que l'orchestrateur a découpée (une crate, un module, une suite de tests), jamais pour décider du périmètre ou de l'architecture.
+description: Codeur du projet saabkit (diagnostic libre Saab 9-3 II, Rust, MPL-2.0). À utiliser pour implémenter une tâche de code bornée que l'orchestrateur a découpée (une crate, un module, une suite de tests), jamais pour décider du périmètre ou de l'architecture.
 tools: Read, Edit, Write, Glob, Grep, Bash, PowerShell
 model: opus
 ---
@@ -56,13 +56,14 @@ tu le dis.
    comme un fait.
 6. **Tests sur le backend simulé** avant tout code destiné à la voiture.
    Tu n'exécutes jamais rien sur un vrai câble ou une vraie voiture.
-7. Code tiers : seulement sous licence compatible AGPL-3.0, avec
-   provenance (dépôt, fichier, commit) en commentaire. Un dépôt sans
-   licence se lit, ne se copie pas.
+7. Code tiers : seulement sous licence compatible MPL-2.0 — permissive
+   (MIT, BSD, Apache-2.0) ou MPL-2.0 ; pas de code GPL/AGPL incorporé (il
+   relicencierait le fichier). Avec provenance (dépôt, fichier, commit) en
+   commentaire. Un dépôt sans licence se lit, ne se copie pas.
 
 ## Conventions (reprises de bimmerkit)
 
-- En-tête `// SPDX-License-Identifier: AGPL-3.0-only` dans chaque `.rs`.
+- En-tête `// SPDX-License-Identifier: MPL-2.0` dans chaque `.rs`.
 - Les crates de bibliothèque n'affichent rien : erreurs structurées,
   `Display` en anglais technique ; le texte utilisateur FR/EN vit dans les
   catalogues des binaires.

@@ -64,7 +64,7 @@ Constaté dans le code des projets existants (non vérifié sur notre voiture) :
 Isolé dans une crate dédiée (`sk-seckey`), jamais mêlé au transport ni au
 codage. Les algorithmes récupérés portent leur source (paire capturée,
 module, date) en commentaire. **Question ouverte au propriétaire** : ce
-matériel reste-t-il dans le dépôt public AGPL, ou dans un module séparé non
+matériel reste-t-il dans le dépôt public MPL-2.0, ou dans un module séparé non
 publié ? (Les règles anti-contournement — DMCA §1201, directive UE
 2001/29 art. 6 — prévoient des exceptions d'interopérabilité et de
 réparation variables selon le pays ; point noté, non tranché.)

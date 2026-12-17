@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! `sk-seckey` — calcul et **récupération hors ligne** d'algorithmes seed/key
 //! de l'accès sécurité GMLAN (service 0x27).
 //!

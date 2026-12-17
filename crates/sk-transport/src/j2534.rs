@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Backend J2534 (SAE J2534-1 / J2534-2 « PassThru »), **échafaudage testable
 //! sans matériel**, derrière un seam enfichable.
 //!

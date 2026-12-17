@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Client d'accès sécurité [`SecurityAccess`] au-dessus d'un
 //! [`sk_gmlan::GmlanClient`].
 //!

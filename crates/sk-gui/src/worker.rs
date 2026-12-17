@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Travaux de fond. Chaque opération tourne sur son propre thread pour que la
 //! fenêtre ne se fige jamais ; le thread rend compte par un canal
 //! ([`crate::link::WorkerMsg`]) via le [`GuiSink`].

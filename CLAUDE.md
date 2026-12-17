@@ -1,6 +1,6 @@
 # saabkit : consignes pour Claude Code
 
-Projet : « un VCDS pour Saab 9-3 II », libre (AGPL-3.0-only), Rust. Équivalent
+Projet : « un VCDS pour Saab 9-3 II », libre (MPL-2.0), Rust. Équivalent
 de bimmerkit (même auteur, dépôt modèle en lecture seule dans
 `C:\Users\Max\Bimmerkit`). Lis d'abord `README.md`,
 `docs/PHASE-0-RECHERCHE.md`, `docs/EDC16.md`, `docs/SECURITY-ACCESS.md`.
@@ -32,13 +32,16 @@ modules.
   brochage) porte sa source en commentaire, ou `TODO(verify-on-car)` /
   « non vérifié ». Pas de supposition présentée comme un fait.
 - **Tests sur backend simulé** avant tout code destiné à la voiture.
-- Code tiers : licence compatible AGPL-3.0 seulement, avec provenance
-  (dépôt, fichier, commit) en commentaire. Un dépôt sans licence se lit,
+- Code tiers : licence compatible MPL-2.0 seulement — permissive (MIT,
+  BSD, Apache-2.0) ou MPL-2.0 ; **pas de code GPL/AGPL incorporé** (il
+  relicencierait le fichier ; on le lit comme un fait, on ne le copie pas).
+  Avec provenance (dépôt, fichier, commit) en commentaire. Un dépôt sans
+  licence se lit,
   ne se copie pas.
 
 ## Conventions (reprises de bimmerkit)
 
-- En-tête `// SPDX-License-Identifier: AGPL-3.0-only` dans chaque `.rs`.
+- En-tête `// SPDX-License-Identifier: MPL-2.0` dans chaque `.rs`.
 - Les crates de bibliothèque n'affichent rien : erreurs structurées,
   `Display` en anglais technique ; le texte utilisateur FR/EN vit dans les
   catalogues des binaires.

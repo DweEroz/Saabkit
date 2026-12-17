@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 // Porté de bimmerkit bk-coding/guard.rs (commit 41dcddc, AGPL-3.0). Même
 // doctrine ; seuls changent l'origine de `from_unix_ms` (crate::time) et le
 // lecteur injecté des tests.

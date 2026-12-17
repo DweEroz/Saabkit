@@ -186,14 +186,14 @@ questions) :
 
 ## 4. Projets existants : licences et réutilisation
 
-| Projet | Licence (preuve) | Verdict AGPL-3.0 |
+| Projet | Licence (preuve) | Verdict MPL-2.0 |
 |---|---|---|
 | **roffe/gocan** (gmlan, J2534 SW-CAN) | MIT (`LICENSE.md`) | **code réutilisable** — référence n°1 |
 | leighleighleigh/saab-93NG-IBUS | MIT | code (carte I-bus partielle) |
 | dankfred/saab93-openauto-integration | MIT | code (IDs I-bus) |
 | wattzor/saab-9-3-canbus-trailer-emulator | MIT | code (IDs I-bus) |
-| saab-93NG-bluetooth-aux | GPL-3.0 | combinable (§13) |
-| cimtool, ecu_diagnostics | GPL-3.0 | combinable (§13) |
+| saab-93NG-bluetooth-aux | GPL-3.0 | **faits seulement** (GPL, non incorporable en MPL) |
+| cimtool, ecu_diagnostics | GPL-3.0 | **faits seulement** (GPL, non incorporable en MPL) |
 | j2534_rust, automotive_diag, tech2-rs | MIT / MIT-Apache | compatibles |
 | tech2wiki (texte) | CC0-1.0 | compatible (liste des fonctions Tech2) |
 | **TrionicCANLib** (T8, CIM, seed/key) | **aucune** | **faits seulement** |
@@ -250,7 +250,7 @@ journaliser, et pouvoir tout tester **sans voiture** grâce à un backend
 simulé. Aucune écriture vers un vrai module dans cette phase.
 
 ### Jalon 1a — Socle et simulateur
-- Espace de travail Cargo, préfixe de crates, en-têtes SPDX AGPL-3.0,
+- Espace de travail Cargo, préfixe de crates, en-têtes SPDX MPL-2.0,
   vérifs locales (fmt, clippy -D warnings, test), catalogue i18n FR/EN repris
   de bimmerkit.
 - `sk-transport` : trait transport **à deux canaux** (bus HS 500k / bus SW
@@ -315,7 +315,7 @@ dès que la voiture est disponible (jalon 1d testé câble en main en phase 2).
    séances, et connaît-on sa **date de fabrication** (pour trancher
    EDC16C39 vs EDC16 antérieur) ?
 5. **Seed/key dans le dépôt public ?** Le code d'algorithmes graine/clé
-   vit-il dans le dépôt AGPL public, ou dans un module séparé non publié ?
+   vit-il dans le dépôt MPL-2.0 public, ou dans un module séparé non publié ?
    (Ta carte blanche couvre le *faire* ; cette question ne porte que sur le
    *publier* — cf. SECURITY-ACCESS.md.)
 6. **CANable.** On prévoit le second écouteur P-bus dès le départ, ou on le

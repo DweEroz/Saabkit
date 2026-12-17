@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 // Porté de bimmerkit bk-coding/backup.rs (unix_ms, from_unix_ms) et
 // bk-session/capture.rs (rfc3339) (commit 41dcddc, AGPL-3.0).
 //! Horodatage du manifeste : conversions entre [`SystemTime`] et les

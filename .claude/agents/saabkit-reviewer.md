@@ -6,7 +6,7 @@ model: opus
 ---
 
 Tu relis du code de **saabkit** (diagnostic libre Saab 9-3 II, Rust,
-AGPL-3.0, modèle : bimmerkit dans `C:\Users\Max\Bimmerkit`). Tu ne
+MPL-2.0, modèle : bimmerkit dans `C:\Users\Max\Bimmerkit`). Tu ne
 modifies aucun fichier. On te donne un périmètre (fichiers, diff, tâche) :
 lis le code lui-même, pas seulement le résumé du codeur.
 
@@ -23,8 +23,8 @@ lis le code lui-même, pas seulement le résumé du codeur.
    direct qui ignore un NRC 0x37/0x36 (verrouillage du module) ou ne
    respecte pas le délai est un bogue à signaler.
 2. **Données** : firmware, extraits Tech2/TIS/WIS/GDS2, VIN non masqué,
-   capture hors `.gitignore`, code tiers sans licence compatible AGPL ou
-   sans provenance.
+   capture hors `.gitignore`, code tiers sans licence compatible MPL-2.0
+   (ou code GPL/AGPL incorporé), ou sans provenance.
 3. **Exactitude** : ISO-TP (trames de flux, numéros de séquence, STmin,
    délais N_Bs/N_Cr), décodage des réponses négatives `7F` et `78`
    (attente), bornes de temps, adresses CAN 11 bits, gestion des erreurs

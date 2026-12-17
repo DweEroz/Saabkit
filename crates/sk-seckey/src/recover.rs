@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Moteur de **récupération hors ligne** des constantes d'un [`GmShiftXorSub`]
 //! à partir de paires (graine, clé) capturées.
 //!

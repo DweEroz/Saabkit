@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Code défaut OBD-II : **2 octets** → lettre de système (P/C/B/U) + 4 chiffres
 //! hexadécimaux (SAE J2012 / ISO 15031-6).
 //!

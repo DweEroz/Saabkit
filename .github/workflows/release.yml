@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: AGPL-3.0-only
+# SPDX-License-Identifier: MPL-2.0
 # Build the saabkit binaries for Windows (64-bit and 32-bit) and, on a
 # version tag (v*), attach them to a GitHub Release so a ready-to-run .exe
 # can be downloaded directly from the Releases page.

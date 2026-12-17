@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Le `EventSink` du binaire : c'est **ici**, dans le binaire, que l'on
 //! imprime. Les crates de bibliothèque (`sk-session`…) n'affichent rien ;
 //! elles émettent des [`Event`] que ce sink met en forme depuis le catalogue

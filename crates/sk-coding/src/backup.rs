@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 // Porté de bimmerkit bk-coding/backup.rs (commit 41dcddc, AGPL-3.0), en
 // retirant ce qui est propre à BMW/EDIABAS (JobOutput/ResultKind/Value,
 // results_json, binary_args, @READ, LineInfo/SourceInfo) et en abstrayant

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Sélection de langue et mécanisme du catalogue de messages.
 //!
 //! Chaque texte destiné à l'utilisateur de `saabkit` est une variante de

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- SPDX-License-Identifier: MPL-2.0 -->
 # Mise en route (« bring-up ») — tout tester d'un bloc le jour de la voiture
 
 Ce document décrit la **séquence de mise en route** de saabkit : une seule

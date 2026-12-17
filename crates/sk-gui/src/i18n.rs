@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Sélection de langue et mécanisme du catalogue de messages de la GUI.
 //!
 //! Chaque texte destiné à l'utilisateur de `saabkit-gui` est une variante de

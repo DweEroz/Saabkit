@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Inventaire des calculateurs de la Saab 9-3 II (9440) : une table
 //! `{ nom, bus, identifiant de requête, identifiant de réponse }`, avec la
 //! source de chaque identifiant (ou `TODO(verify-on-car)`).

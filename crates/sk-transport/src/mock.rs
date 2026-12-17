@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Backend simulé : bus CAN et calculateurs GMLAN pour les tests, sans câble
 //! ni voiture (docs/PHASE-0-RECHERCHE.md, jalon 1a).
 //!

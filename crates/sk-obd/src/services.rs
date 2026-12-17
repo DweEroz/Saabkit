@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Requêtes et réponses OBD-II (SAE J1979 / ISO 15031-5), en fonctions pures.
 //!
 //! Les fonctions `parse_*` prennent la réponse complète (mode compris) et

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Logique commune aux deux binaires de saabkit (`sk-cli`, `sk-gui`) pour les
 //! opérations de **lecture seule** de la phase 2. Elle relie la couche
 //! transport (`sk-transport` : CAN + ISO-TP, backends mock/J2534) à la couche

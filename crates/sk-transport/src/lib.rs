@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Couche transport de saabkit : CAN brut sur les deux bus de la Saab 9-3 II,
 //! et ISO-TP (ISO 15765-2) par-dessus.
 //!

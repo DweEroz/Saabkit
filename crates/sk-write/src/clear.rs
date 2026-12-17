@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Effacement des défauts (DTC) **sous garde** : la première écriture du
 //! projet, et le lieu où la règle « lecture seule par défaut, écriture
 //! seulement sous garde explicite + sauvegarde vérifiée » devient réelle

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Opérations de **lecture seule** de la phase 2 : balayage de l'inventaire
 //! (`scan`), identification (`identify`, VIN), lecture des défauts
 //! (`read_dtcs`). Forme reprise de `bk-session::ops` de bimmerkit (AGPL-3.0,

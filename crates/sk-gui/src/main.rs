@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! `saabkit-gui` : interface graphique (egui/eframe) du diagnostic saabkit,
 //! au-dessus des mêmes crates que le CLI. Cinq opérations de **lecture seule**
 //! (« Balayer », « Identifier », « Défauts », « OBD-II », « Mise en route »)

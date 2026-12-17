@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Pont entre les opérations de `sk-session` (qui n'impriment rien) et le
 //! thread de la fenêtre : le [`GuiSink`] implémente [`sk_session::EventSink`],
 //! met en forme chaque [`sk_session::Event`] en une ou plusieurs lignes depuis

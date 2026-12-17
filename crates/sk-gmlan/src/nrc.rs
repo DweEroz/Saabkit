@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Codes de réponse négative (NRC) GMLAN.
 //!
 //! Porté de `bk-uds::nrc` de bimmerkit (AGPL-3.0, commit 41dcddc). Les codes

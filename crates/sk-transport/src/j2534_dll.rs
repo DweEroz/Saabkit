@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Backend J2534 **réel et universel** : implémente le trait
 //! [`crate::PassThru`] en chargeant au runtime une **DLL J2534-1 04.04**
 //! fournie par le fabricant de l'adaptateur (voie B de

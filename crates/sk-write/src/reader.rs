@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Pont entre la sauvegarde de `sk-coding` et le bus : un
 //! [`sk_coding::backup::EcuReader`] adossé à un [`sk_gmlan::GmlanClient`].
 //!

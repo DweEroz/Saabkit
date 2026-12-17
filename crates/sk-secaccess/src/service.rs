@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Requêtes et réponses **pures** du service d'accès sécurité GMLAN 0x27 :
 //! octets en entrée, structures en sortie, aucun effet de bord, aucun accès au
 //! bus. Testées sur vecteurs d'octets.

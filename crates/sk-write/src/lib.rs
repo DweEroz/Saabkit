@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! `sk-write` — le foyer de la **doctrine d'écriture** de saabkit (phase 3) et
 //! sa première capacité : l'**effacement des défauts (DTC) sous garde**.
 //!

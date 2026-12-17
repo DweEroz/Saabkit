@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! La requête d'**effacement des défauts** GMLAN, en fonctions pures (octets
 //! en entrée, structure en sortie), à la manière de `sk_gmlan::services`.
 //!

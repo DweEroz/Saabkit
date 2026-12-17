@@ -5,7 +5,7 @@
 prérequis propriétaire, lecture seule par défaut.
 
 Calqué sur [bimmerkit](https://github.com/DweEroz) (même auteur) : Rust,
-AGPL-3.0, architecture en couches, sauvegarde vérifiée avant toute écriture.
+architecture en couches, sauvegarde vérifiée avant toute écriture.
 Objectif de fond : pouvoir diagnostiquer, coder et **pérenniser** des Saab
 malgré les barrières virtuelles d'une marque disparue.
 
@@ -34,5 +34,12 @@ main » dans `docs/BRINGUP.md`.
 
 ## Licence
 
-AGPL-3.0-only. Aucune donnée propriétaire GM/Saab n'est ni distribuée ni
-versionnée dans ce dépôt.
+MPL-2.0 (Mozilla Public License 2.0). Aucune donnée propriétaire GM/Saab
+n'est ni distribuée ni versionnée dans ce dépôt.
+
+Certains modules sont portés par l'auteur depuis son propre projet
+[bimmerkit](https://github.com/DweEroz), lui distribué sous AGPL-3.0 ; seul
+détenteur des droits sur les deux, l'auteur en licencie ici les copies sous
+MPL-2.0. Les en-têtes de fichier (SPDX) font foi. Ce choix de licence permet
+le regroupement avec le projet communautaire
+[OpenSAAB](https://github.com/djfremen/OpenSAAB-T2) (également MPL-2.0).

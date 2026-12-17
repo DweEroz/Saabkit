@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! GMLAN (GM GMW3110) — couche protocole de saabkit, au-dessus de l'ISO-TP de
 //! `sk-transport`.
 //!

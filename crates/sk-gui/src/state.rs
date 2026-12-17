@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! L'état de l'application et ses transitions, séparés du dessin.
 //!
 //! L'écran (ui.rs) ne fait que lire [`AppState`] et demander des [`Action`]s ;

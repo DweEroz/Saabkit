@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! Modèle d'algorithme seed → key : un trait pur [`SeedKeyAlgorithm`] et une
 //! implémentation paramétrée [`GmShiftXorSub`] (forme générale de la famille
 //! GM/Trionic).

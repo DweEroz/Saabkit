@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: MPL-2.0
 //! `sk-secaccess` — client d'**accès sécurité GMLAN (service 0x27) en direct**
 //! sur le bus : requestSeed / sendKey.
 //!
