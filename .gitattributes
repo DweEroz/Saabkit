@@ -1,0 +1,4 @@
+# Normalise les fins de ligne : LF dans le dépôt et à la sortie, sur toutes
+# les plateformes. Stoppe les avertissements CRLF de Git sous Windows et
+# garde des diffs propres entre contributeurs (dont OpenSAAB).
+* text=auto eol=lf
