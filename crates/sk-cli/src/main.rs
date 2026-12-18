@@ -3,16 +3,18 @@
 //! seule** de la phase 2 (`scan`, `identify`, `dtc`, `obd`, et la mise en
 //! route `bringup` qui les enchaîne), au-dessus de `sk-session`. Le backend
 //! transport est sélectionnable par `--backend mock|j2534` (défaut `mock`, le
-//! simulateur `sk_transport::MockLink` ; `j2534` pilote un vrai boîtier). La
-//! seule commande d'écriture est `clear-dtc`, sous `--confirm` et garde.
+//! simulateur `sk_transport::MockLink` ; `j2534` pilote un vrai boîtier, choisi
+//! par nom via `--device`, et `list-devices` énumère les adaptateurs du
+//! registre). La seule commande d'écriture est `clear-dtc`, sous `--confirm` et
+//! garde.
 //!
 //! Le binaire n'est qu'analyse d'arguments, i18n (catalogue FR/EN de
 //! `messages.rs`) et affichage ; toute la logique de diagnostic vit dans les
 //! bibliothèques, qui n'impriment rien (voir `sink.rs`). Forme reprise de
 //! `bk-cli` de bimmerkit (AGPL-3.0, dépôt modèle `C:\Users\Max\Bimmerkit`,
 //! `crates/bk-cli/src/main.rs`), avec une analyse d'arguments **faite main**
-//! (zéro dépendance) : trois commandes et quatre options suffisent, inutile de
-//! tirer `clap`.
+//! (zéro dépendance) : le jeu de commandes et d'options reste assez réduit pour
+//! se passer de `clap`.
 //!
 //! # Lecture seule
 //!
@@ -79,6 +81,9 @@ enum Cmd {
     /// `clear-dtc [MODULE]` : efface les défauts du module (ECM par défaut).
     /// **Écriture** : effective seulement avec `--confirm`.
     ClearDtc(Option<String>),
+    /// `list-devices` : liste les adaptateurs J2534 déclarés dans le registre
+    /// (lecture seule, aucun dialogue avec un calculateur).
+    ListDevices,
     Help,
     Version,
 }
@@ -91,6 +96,9 @@ struct Parsed {
     /// effacer réellement ; sans lui, la commande ne fait que simuler.
     confirm: bool,
     backend: Backend,
+    /// Nom d'adaptateur J2534 à préférer (`--device <NOM>`). `None` = premier
+    /// pilote enregistré. N'affecte que le backend J2534 réel, pas le mock.
+    device: Option<String>,
     cmd: Cmd,
 }
 
@@ -147,13 +155,14 @@ fn looks_like_option(t: &str) -> bool {
 }
 
 /// Analyse les arguments en [`Parsed`]. Les options globales (`--json`,
-/// `--lang`, `--backend`, `-h/--help`, `-V/--version`) sont reconnues n'importe
-/// où ; le premier argument positionnel est la commande, le suivant son
-/// éventuel module.
+/// `--lang`, `--backend`, `--device`, `-h/--help`, `-V/--version`) sont
+/// reconnues n'importe où ; le premier argument positionnel est la commande, le
+/// suivant son éventuel module.
 fn parse(args: &[String]) -> Result<Parsed, Msg> {
     let mut json = false;
     let mut confirm = false;
     let mut backend_name: Option<String> = None;
+    let mut device_name: Option<String> = None;
     let mut help = false;
     let mut version = false;
     let mut positionals: Vec<String> = Vec::new();
@@ -187,9 +196,21 @@ fn parse(args: &[String]) -> Result<Parsed, Msg> {
                 backend_name = Some(args[i + 1].clone());
                 i += 1;
             }
+            "--device" => {
+                // Même garde que --lang/--backend : on refuse une valeur
+                // absente ou un jeton qui ressemble à une option.
+                if i + 1 >= args.len() || looks_like_option(&args[i + 1]) {
+                    return Err(Msg::MissingValue { opt: a.clone() });
+                }
+                device_name = Some(args[i + 1].clone());
+                i += 1;
+            }
             s if s.starts_with("--lang=") => {}
             s if s.starts_with("--backend=") => {
                 backend_name = Some(s["--backend=".len()..].to_string());
+            }
+            s if s.starts_with("--device=") => {
+                device_name = Some(s["--device=".len()..].to_string());
             }
             s if s.starts_with('-') && s != "-" => {
                 return Err(Msg::UnknownOption { opt: s.to_string() });
@@ -205,6 +226,7 @@ fn parse(args: &[String]) -> Result<Parsed, Msg> {
             json,
             confirm,
             backend: Backend::Mock,
+            device: None,
             cmd: Cmd::Help,
         });
     }
@@ -213,6 +235,7 @@ fn parse(args: &[String]) -> Result<Parsed, Msg> {
             json,
             confirm,
             backend: Backend::Mock,
+            device: None,
             cmd: Cmd::Version,
         });
     }
@@ -246,6 +269,10 @@ fn parse(args: &[String]) -> Result<Parsed, Msg> {
             too_many(&positionals, 2, "clear-dtc")?;
             Cmd::ClearDtc(positionals.get(1).cloned())
         }
+        Some("list-devices") => {
+            too_many(&positionals, 1, "list-devices")?;
+            Cmd::ListDevices
+        }
         Some(other) => {
             return Err(Msg::UnknownCommand {
                 cmd: other.to_string(),
@@ -257,6 +284,7 @@ fn parse(args: &[String]) -> Result<Parsed, Msg> {
         json,
         confirm,
         backend,
+        device: device_name,
         cmd,
     })
 }
@@ -293,15 +321,24 @@ fn too_many(positionals: &[String], max: usize, cmd: &str) -> Result<(), Msg> {
 ///
 /// - `Mock` : simulateur de la 9-3 II (toujours disponible).
 /// - `J2534` : boîtier homologué SAE J2534, sous `#[cfg(windows)]` uniquement
-///   (les types DLL sont gated). `DllPassThru::from_registry(None)` sélectionne
-///   le premier boîtier installé (base de registre J2534) ; le `?` propage
-///   proprement « aucun boîtier » / échec de chargement DLL. Hors Windows,
-///   échec explicite ([`Msg::BackendNeedsWindows`]).
-fn open_link(backend: Backend) -> AnyResult<Box<dyn CanLink>> {
+///   (les types DLL sont gated). `DllPassThru::from_registry(device)` choisit le
+///   pilote dont le `name` correspond à `device` (option `--device`), ou le
+///   premier boîtier installé si `device` est `None` ; le `?` propage proprement
+///   « aucun boîtier » / nom introuvable / échec de chargement DLL. Hors
+///   Windows, échec explicite ([`Msg::BackendNeedsWindows`]).
+///
+/// `device` n'a d'effet que sur le backend J2534 réel : le simulateur l'ignore.
+fn open_link(backend: Backend, device: Option<&str>) -> AnyResult<Box<dyn CanLink>> {
     match backend {
-        Backend::Mock => Ok(Box::new(MockLink::saab_93())),
+        Backend::Mock => {
+            // Le mock n'a pas d'adaptateur à choisir : --device est sans effet.
+            let _ = device;
+            Ok(Box::new(MockLink::saab_93()))
+        }
         #[cfg(windows)]
-        Backend::J2534 => Ok(Box::new(J2534Link::new(DllPassThru::from_registry(None)?))),
+        Backend::J2534 => Ok(Box::new(J2534Link::new(DllPassThru::from_registry(
+            device,
+        )?))),
         #[cfg(not(windows))]
         Backend::J2534 => Err(Box::new(Msg::BackendNeedsWindows)),
     }
@@ -335,20 +372,26 @@ fn run(p: Parsed) -> AnyResult<ExitCode> {
         }
         // Les lectures réussissent dès qu'elles s'exécutent (l'information EST
         // le résultat) : SUCCESS, sauf erreur propagée.
-        Cmd::Scan => run_scan(p.backend, p.json).map(|()| ExitCode::SUCCESS),
+        Cmd::Scan => run_scan(p.backend, p.device.as_deref(), p.json).map(|()| ExitCode::SUCCESS),
         Cmd::Identify(module) => {
-            run_identify(p.backend, p.json, module).map(|()| ExitCode::SUCCESS)
+            run_identify(p.backend, p.device.as_deref(), p.json, module).map(|()| ExitCode::SUCCESS)
         }
-        Cmd::Dtc => run_dtc(p.backend, p.json).map(|()| ExitCode::SUCCESS),
-        Cmd::Obd => run_obd(p.backend, p.json).map(|()| ExitCode::SUCCESS),
-        Cmd::BringUp => run_bringup(p.backend, p.json).map(|()| ExitCode::SUCCESS),
+        Cmd::Dtc => run_dtc(p.backend, p.device.as_deref(), p.json).map(|()| ExitCode::SUCCESS),
+        Cmd::Obd => run_obd(p.backend, p.device.as_deref(), p.json).map(|()| ExitCode::SUCCESS),
+        Cmd::BringUp => {
+            run_bringup(p.backend, p.device.as_deref(), p.json).map(|()| ExitCode::SUCCESS)
+        }
+        // Lecture du registre uniquement : aucun lien transport ouvert.
+        Cmd::ListDevices => run_list_devices(p.json).map(|()| ExitCode::SUCCESS),
         // L'écriture porte son propre code de sortie (l'action a-t-elle eu lieu ?).
-        Cmd::ClearDtc(module) => run_clear_dtc(p.backend, p.json, module, p.confirm),
+        Cmd::ClearDtc(module) => {
+            run_clear_dtc(p.backend, p.device.as_deref(), p.json, module, p.confirm)
+        }
     }
 }
 
-fn run_scan(backend: Backend, json: bool) -> AnyResult<()> {
-    let mut link = open_link(backend)?;
+fn run_scan(backend: Backend, device: Option<&str>, json: bool) -> AnyResult<()> {
+    let mut link = open_link(backend, device)?;
     let inv = inventory::saab_93();
     if json {
         let report = scan(&mut *link, &inv, &mut ());
@@ -374,8 +417,13 @@ fn print_scan_summary(report: &ScanReport, total: usize) {
     println!("{}", Msg::ScanSummary { present, total });
 }
 
-fn run_identify(backend: Backend, json: bool, module: Option<String>) -> AnyResult<()> {
-    let mut link = open_link(backend)?;
+fn run_identify(
+    backend: Backend,
+    device: Option<&str>,
+    json: bool,
+    module: Option<String>,
+) -> AnyResult<()> {
+    let mut link = open_link(backend, device)?;
     let inv = inventory::saab_93();
     let targets = match module {
         Some(name) => vec![find_module(&inv, &name)?],
@@ -405,8 +453,8 @@ fn run_identify(backend: Backend, json: bool, module: Option<String>) -> AnyResu
     Ok(())
 }
 
-fn run_dtc(backend: Backend, json: bool) -> AnyResult<()> {
-    let mut link = open_link(backend)?;
+fn run_dtc(backend: Backend, device: Option<&str>, json: bool) -> AnyResult<()> {
+    let mut link = open_link(backend, device)?;
     let inv = inventory::saab_93();
     let present: Vec<ModuleInfo> = scan(&mut *link, &inv, &mut ()).present().cloned().collect();
 
@@ -434,8 +482,8 @@ fn run_dtc(backend: Backend, json: bool) -> AnyResult<()> {
 /// (qui passent par `sk-session` et ouvrent leurs bus eux-mêmes), on parle ici
 /// directement l'ISO-TP : il faut donc ouvrir le P-bus. Aucun mode à effet
 /// (pas de 0x04), uniquement des lectures.
-fn run_obd(backend: Backend, json: bool) -> AnyResult<()> {
-    let mut link = open_link(backend)?;
+fn run_obd(backend: Backend, device: Option<&str>, json: bool) -> AnyResult<()> {
+    let mut link = open_link(backend, device)?;
     let readout = read_obd(&mut *link)?;
     if json {
         println!("{}", serde_json::to_string_pretty(&obd_json(&readout))?);
@@ -551,8 +599,8 @@ fn print_obd(r: &ObdReadout) {
 /// 0x27. L'effacement des défauts reste la commande séparée `clear-dtc`
 /// (sous `--confirm` + garde) ; l'accès sécurité n'est pas dans la mise en
 /// route (CLAUDE.md, docs/SECURITY-ACCESS.md).
-fn run_bringup(backend: Backend, json: bool) -> AnyResult<()> {
-    let mut link = open_link(backend)?;
+fn run_bringup(backend: Backend, device: Option<&str>, json: bool) -> AnyResult<()> {
+    let mut link = open_link(backend, device)?;
     let inv = inventory::saab_93();
 
     if json {
@@ -595,6 +643,59 @@ fn run_bringup(backend: Backend, json: bool) -> AnyResult<()> {
     Ok(())
 }
 
+/// Commande `list-devices` : liste les adaptateurs J2534 déclarés dans le
+/// registre Windows (clé `PassThruSupport.04.04`), en **lecture seule** — aucun
+/// dialogue avec un calculateur, aucun lien transport ouvert. Chaque entrée
+/// affiche le nom et le chemin de la DLL. Le nom sert à `--device`.
+///
+/// L'énumération vit dans `sk-transport` ([`installed_devices`]) : sous Windows
+/// elle lit le registre (liste vide si aucun pilote installé) ; ailleurs elle
+/// rend une liste vide (pas de registre J2534). Une erreur d'énumération est
+/// propagée proprement (message via `Msg::ErrorPrefix` dans `main`), jamais une
+/// panique.
+fn run_list_devices(json: bool) -> AnyResult<()> {
+    let devices = installed_devices()?;
+
+    if json {
+        let items: Vec<serde_json::Value> = devices
+            .iter()
+            .map(|d| serde_json::json!({ "name": d.name, "function_library": d.function_library }))
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&items)?);
+        return Ok(());
+    }
+
+    if devices.is_empty() {
+        println!("{}", Msg::ListDevicesNone);
+        return Ok(());
+    }
+    println!("{}", Msg::ListDevicesHeader);
+    for d in &devices {
+        println!(
+            "{}",
+            Msg::ListDevicesItem {
+                name: d.name.clone(),
+                library: d.function_library.clone(),
+            }
+        );
+    }
+    Ok(())
+}
+
+/// Adaptateurs J2534 installés. Sous Windows, délègue à
+/// `sk_transport::enumerate_installed` (lecture du registre). Hors Windows, la
+/// fonction d'énumération n'existe pas (types DLL gated) : on rend une liste
+/// vide, `list-devices` affiche alors « aucun adaptateur détecté ».
+#[cfg(windows)]
+fn installed_devices() -> AnyResult<Vec<sk_transport::J2534Device>> {
+    Ok(sk_transport::enumerate_installed()?)
+}
+
+#[cfg(not(windows))]
+fn installed_devices() -> AnyResult<Vec<sk_transport::J2534Device>> {
+    Ok(Vec::new())
+}
+
 /// Commande `clear-dtc` : efface les défauts d'un module (ECM par défaut).
 ///
 /// **Écriture confirmée.** Sans `--confirm`, c'est une **simulation** : on lit
@@ -618,11 +719,12 @@ fn clear_exit_code(status: &ClearStatus) -> ExitCode {
 
 fn run_clear_dtc(
     backend: Backend,
+    device: Option<&str>,
     json: bool,
     module: Option<String>,
     confirm: bool,
 ) -> AnyResult<ExitCode> {
-    let mut link = open_link(backend)?;
+    let mut link = open_link(backend, device)?;
     let inv = inventory::saab_93();
     // Sans module, on cible l'ECM (calculateur principal, présent sur le mock) :
     // jamais « tous les modules », une écriture n'est pas un balayage.
@@ -942,6 +1044,44 @@ mod tests {
         assert!(matches!(
             parse(&a(&["--backend=foo", "scan"])),
             Err(Msg::BackendUnavailable { .. })
+        ));
+    }
+
+    #[test]
+    fn device_option() {
+        // Forme accolée et séparée, reconnue n'importe où.
+        assert_eq!(
+            parse(&a(&["--device", "Tech2", "scan"])).unwrap().device,
+            Some("Tech2".to_string())
+        );
+        assert_eq!(
+            parse(&a(&["scan", "--device=Tech2"])).unwrap().device,
+            Some("Tech2".to_string())
+        );
+        // Absente par défaut.
+        assert_eq!(parse(&a(&["scan"])).unwrap().device, None);
+        // Valeur manquante, et jeton qui ressemble à une option (comme --lang).
+        assert!(matches!(
+            parse(&a(&["--device"])),
+            Err(Msg::MissingValue { .. })
+        ));
+        assert!(matches!(
+            parse(&a(&["--device", "--json", "scan"])),
+            Err(Msg::MissingValue { .. })
+        ));
+        // Un jeton ressemblant à une sous-commande juste après --device est pris
+        // comme sa VALEUR, pas comme la commande (verrouille le point 1).
+        let p = parse(&a(&["--device", "scan", "dtc"])).unwrap();
+        assert_eq!(p.device, Some("scan".to_string()));
+        assert_eq!(p.cmd, Cmd::Dtc);
+    }
+
+    #[test]
+    fn list_devices_command() {
+        assert_eq!(parse(&a(&["list-devices"])).unwrap().cmd, Cmd::ListDevices);
+        assert!(matches!(
+            parse(&a(&["list-devices", "extra"])),
+            Err(Msg::TooManyArgs { .. })
         ));
     }
 

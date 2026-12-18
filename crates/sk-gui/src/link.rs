@@ -35,6 +35,12 @@ pub enum WorkerMsg {
     /// ligne d'erreur lisible est poussée séparément ([`Msg::LinkOpenError`] /
     /// [`Msg::LinkWindowsRequired`]) ; ce message ne porte que l'état.
     LinkOpenFailed,
+    /// Résultat d'une énumération des adaptateurs J2534 (noms lisibles, dans
+    /// l'ordre du registre). Poussé par `worker::spawn_enumerate` ; l'état le
+    /// range dans la liste des adaptateurs disponibles (voir
+    /// [`crate::state::AppState::set_devices`]). Liste vide = aucun adaptateur
+    /// (registre vide, ou plateforme non-Windows). Ne va PAS au journal.
+    Devices(Vec<String>),
     /// L'opération est terminée (toujours le dernier message d'un job).
     Done,
 }
@@ -91,6 +97,12 @@ impl GuiSink {
     /// »). La ligne d'erreur lisible est poussée à part via [`push_msg`].
     pub fn link_failed(&mut self) {
         let _ = self.tx.send(WorkerMsg::LinkOpenFailed);
+    }
+
+    /// Transmet à la fenêtre la liste des adaptateurs J2534 énumérés (noms
+    /// lisibles). Fenêtre fermée (récepteur disparu) : envoi ignoré sans bruit.
+    pub fn send_devices(&mut self, names: Vec<String>) {
+        let _ = self.tx.send(WorkerMsg::Devices(names));
     }
 }
 

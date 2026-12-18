@@ -134,6 +134,20 @@ catalog! {
     // sous Windows (DLL PassThru). Même traitement non fatal que LinkOpenError.
     LinkWindowsRequired => "Le boîtier J2534 exige Windows.", "The J2534 device requires Windows.";
 
+    // ------------------------------------------------------------- sélection de l'adaptateur J2534
+    // Sélecteur d'adaptateur, visible seulement pour le backend J2534 réel (pas
+    // en simulateur) : étiquette du menu, bouton de rafraîchissement, option
+    // « premier détecté » (sélection None → `from_registry(None)`) et cas « aucun
+    // adaptateur ». L'énumération lit le registre (`enumerate_installed`) ; hors
+    // Windows la liste est toujours vide.
+    AdapterLabel => "Adaptateur", "Adapter";
+    AdapterRefresh => "Rafraîchir", "Refresh";
+    AdapterAuto => "Premier détecté", "First detected";
+    AdapterNone => "Aucun adaptateur détecté", "No adapter detected";
+    // Échec de l'énumération du registre (Windows) : ligne non fatale, la liste
+    // reste vide.
+    DeviceEnumError { e: String } => "Énumération des adaptateurs impossible ({e}).", "Could not enumerate adapters ({e}).";
+
     // ------------------------------------------------------------- aide / version / erreurs d'arguments
     VersionLine { version: String } => "saabkit-gui {version}", "saabkit-gui {version}";
     Usage =>

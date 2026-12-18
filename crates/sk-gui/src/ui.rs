@@ -22,7 +22,7 @@
 use crate::i18n::t;
 use crate::link::WorkerMsg;
 use crate::messages::Msg;
-use crate::state::{Action, AppState, ACTIONS};
+use crate::state::{Action, AppState, Backend, ACTIONS};
 use crate::worker::{self, Job};
 use eframe::egui;
 use std::sync::mpsc::Receiver;
@@ -43,7 +43,27 @@ impl GuiApp {
     fn launch(&mut self, action: Action, ctx: &egui::Context) {
         let (tx, rx) = std::sync::mpsc::channel();
         self.state.begin(action);
-        worker::spawn(action.job(), self.state.backend, tx);
+        worker::spawn(
+            action.job(),
+            self.state.backend,
+            self.state.selected_device.clone(),
+            tx,
+        );
+        self.rx = Some(rx);
+        ctx.request_repaint();
+    }
+
+    /// Lance une **énumération des adaptateurs** J2534 sur le thread de fond
+    /// (lecture du registre), et retient son canal. N'écrit pas dans un
+    /// calculateur ni dans le journal : au retour, [`AppState::set_devices`]
+    /// remplit seulement la liste du sélecteur. Sans effet si une opération
+    /// tourne déjà (garde `!running` de [`AppState::begin_enumerate`]).
+    fn refresh_devices(&mut self, ctx: &egui::Context) {
+        if !self.state.begin_enumerate() {
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        worker::spawn_enumerate(tx);
         self.rx = Some(rx);
         ctx.request_repaint();
     }
@@ -61,7 +81,12 @@ impl GuiApp {
             return;
         }
         let (tx, rx) = std::sync::mpsc::channel();
-        worker::spawn(Job::ClearDtc, self.state.backend, tx);
+        worker::spawn(
+            Job::ClearDtc,
+            self.state.backend,
+            self.state.selected_device.clone(),
+            tx,
+        );
         self.rx = Some(rx);
         ctx.request_repaint();
     }
@@ -91,6 +116,14 @@ impl eframe::App for GuiApp {
         // Clic sur « Effacer les défauts » : n'écrit rien, demande seulement la
         // confirmation (la modale s'affiche plus bas dans ce même rendu).
         let mut ask_clear = false;
+        // Sélecteur d'adaptateur J2534 (backend réel seulement). On collecte le
+        // choix et la demande de rafraîchissement ici pour n'appliquer les
+        // mutations d'état qu'après les panneaux (pas d'emprunt mutable de
+        // `self.state` pendant qu'on le lit dans les closures egui).
+        let mut refresh_devices = false;
+        // `Some(None)` = « premier détecté » ; `Some(Some(nom))` = adaptateur
+        // précis ; `None` = pas de changement ce rendu.
+        let mut select_device: Option<Option<String>> = None;
 
         egui::Panel::top("sk_top").show(ui, |ui| {
             ui.horizontal(|ui| {
@@ -117,6 +150,53 @@ impl eframe::App for GuiApp {
             .default_size(220.0)
             .show(ui, |ui| {
                 ui.add_space(8.0);
+
+                // Sélecteur d'adaptateur : seulement pour le vrai boîtier J2534
+                // (le simulateur n'a pas d'adaptateur à choisir). Le menu liste
+                // « premier détecté » puis les adaptateurs énumérés ; le bouton
+                // « Rafraîchir » relance l'énumération du registre.
+                if self.state.backend == Backend::J2534 {
+                    ui.label(t(Msg::AdapterLabel));
+                    let selected_text = self
+                        .state
+                        .selected_device
+                        .clone()
+                        .unwrap_or_else(|| t(Msg::AdapterAuto));
+                    // Figé pendant un job, comme les boutons d'action.
+                    ui.add_enabled_ui(!busy, |ui| {
+                        egui::ComboBox::from_id_salt("sk_adapter")
+                            .selected_text(selected_text)
+                            .show_ui(ui, |ui| {
+                                // Option « premier détecté » = sélection None.
+                                if ui
+                                    .selectable_label(
+                                        self.state.selected_device.is_none(),
+                                        t(Msg::AdapterAuto),
+                                    )
+                                    .clicked()
+                                {
+                                    select_device = Some(None);
+                                }
+                                if self.state.available_devices.is_empty() {
+                                    // Rien d'énuméré : on le dit (non cliquable).
+                                    ui.label(t(Msg::AdapterNone));
+                                }
+                                for dev in &self.state.available_devices {
+                                    let is_sel =
+                                        self.state.selected_device.as_deref() == Some(dev.as_str());
+                                    if ui.selectable_label(is_sel, dev.as_str()).clicked() {
+                                        select_device = Some(Some(dev.clone()));
+                                    }
+                                }
+                            });
+                    });
+                    let refresh_btn = egui::Button::new(t(Msg::AdapterRefresh));
+                    if ui.add_enabled(!busy, refresh_btn).clicked() {
+                        refresh_devices = true;
+                    }
+                    ui.separator();
+                }
+
                 for action in ACTIONS {
                     let button =
                         egui::Button::new(t(action.button())).min_size(egui::vec2(180.0, 36.0));
@@ -156,6 +236,16 @@ impl eframe::App for GuiApp {
                     }
                 });
         });
+
+        // Choix d'adaptateur : applique la sélection (n'ouvre rien ; le worker la
+        // lira à la prochaine ouverture du boîtier).
+        if let Some(sel) = select_device {
+            self.state.select_device(sel);
+        }
+        // Rafraîchissement : lance l'énumération en tâche de fond.
+        if refresh_devices {
+            self.refresh_devices(&ctx);
+        }
 
         // Le clic sur « Effacer les défauts » lève seulement la demande de
         // confirmation ; aucune écriture ici.

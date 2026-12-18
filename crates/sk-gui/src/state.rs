@@ -136,6 +136,15 @@ pub struct AppState {
     /// qu'au clic sur « Confirmer l'effacement » (voir ui.rs) ; le simple clic
     /// sur le bouton « Effacer les défauts » ne fait que lever ce drapeau.
     pub confirm_clear: bool,
+    /// Noms lisibles des adaptateurs J2534 détectés (registre), remplis par une
+    /// énumération en tâche de fond (`worker::spawn_enumerate` → `set_devices`).
+    /// Vide tant qu'aucune énumération n'a eu lieu, ou si le registre est vide,
+    /// ou hors Windows. N'a de sens que pour le backend [`Backend::J2534`].
+    pub available_devices: Vec<String>,
+    /// Adaptateur J2534 choisi par l'utilisateur, ou `None` pour « le premier
+    /// détecté » (`from_registry(None)`). Lu par le worker à l'ouverture du
+    /// boîtier (voir worker.rs). Sans objet pour le simulateur.
+    pub selected_device: Option<String>,
 }
 
 impl AppState {
@@ -147,6 +156,8 @@ impl AppState {
             running: false,
             log: Vec::new(),
             confirm_clear: false,
+            available_devices: Vec::new(),
+            selected_device: None,
         }
     }
 
@@ -251,6 +262,48 @@ impl AppState {
         true
     }
 
+    /// Démarre une **énumération des adaptateurs** J2534 en tâche de fond : passe
+    /// en « en cours » (boutons désactivés le temps de la lecture du registre),
+    /// **sans toucher au journal** (ce n'est pas un diagnostic, juste un
+    /// rafraîchissement de liste). L'UI lance ensuite `worker::spawn_enumerate`,
+    /// qui répondra par un [`WorkerMsg::Devices`] puis un [`WorkerMsg::Done`].
+    ///
+    /// Renvoie `true` si l'énumération a démarré, `false` si une opération
+    /// tournait déjà (même garde `!running` que [`begin_clear`](Self::begin_clear)).
+    /// Marquer « en cours » est nécessaire pour que [`drain`](Self::drain) retienne
+    /// le récepteur jusqu'au `Done` plutôt que de le lâcher avant l'arrivée des
+    /// messages.
+    #[must_use]
+    pub fn begin_enumerate(&mut self) -> bool {
+        if self.running {
+            return false;
+        }
+        self.running = true;
+        true
+    }
+
+    /// Range la liste des adaptateurs détectés (issue d'une énumération). Si la
+    /// sélection courante n'y figure plus (adaptateur débranché entre deux
+    /// rafraîchissements), on l'oublie pour retomber sur « le premier détecté »
+    /// plutôt que de pointer un appareil disparu.
+    pub fn set_devices(&mut self, names: Vec<String>) {
+        if self
+            .selected_device
+            .as_ref()
+            .is_some_and(|sel| !names.contains(sel))
+        {
+            self.selected_device = None;
+        }
+        self.available_devices = names;
+    }
+
+    /// Change l'adaptateur J2534 choisi (`None` = « le premier détecté »).
+    /// N'ouvre rien : le choix est lu par le worker à la prochaine ouverture du
+    /// boîtier.
+    pub fn select_device(&mut self, name: Option<String>) {
+        self.selected_device = name;
+    }
+
     /// Applique un message du thread de travail à l'état. Logique hors egui,
     /// extraite de l'ancien `GuiApp::drain` (ui.rs) : chaque ligne va au journal,
     /// les signaux de connexion du boîtier mettent à jour [`Self::link_state`]
@@ -260,6 +313,9 @@ impl AppState {
             WorkerMsg::Line(line) => self.push(line),
             WorkerMsg::LinkOpened => self.link_opened(),
             WorkerMsg::LinkOpenFailed => self.link_failed(),
+            // Résultat d'énumération : range la liste des adaptateurs (ne va
+            // PAS au journal).
+            WorkerMsg::Devices(names) => self.set_devices(names),
             WorkerMsg::Done => self.finish(),
         }
     }
@@ -541,6 +597,83 @@ mod tests {
             "un échec de connexion n'ajoute pas de ligne"
         );
         drop(tx);
+    }
+
+    #[test]
+    fn device_list_and_selection_transitions() {
+        // État initial : aucune liste, aucune sélection (« premier détecté »).
+        let mut s = AppState::new(Lang::En, Backend::J2534);
+        assert!(s.available_devices.is_empty());
+        assert_eq!(s.selected_device, None);
+
+        // (a) Énumération : on range deux adaptateurs.
+        s.set_devices(vec!["Adapter A".into(), "Adapter B".into()]);
+        assert_eq!(s.available_devices, vec!["Adapter A", "Adapter B"]);
+        // La liste seule ne choisit rien : on reste sur « premier détecté ».
+        assert_eq!(s.selected_device, None);
+
+        // (b) Sélection d'un adaptateur précis, puis retour à « auto ».
+        s.select_device(Some("Adapter B".into()));
+        assert_eq!(s.selected_device.as_deref(), Some("Adapter B"));
+        s.select_device(None);
+        assert_eq!(s.selected_device, None);
+
+        // Une nouvelle énumération qui garde l'adaptateur sélectionné le conserve.
+        s.select_device(Some("Adapter A".into()));
+        s.set_devices(vec!["Adapter A".into(), "Adapter C".into()]);
+        assert_eq!(
+            s.selected_device.as_deref(),
+            Some("Adapter A"),
+            "une sélection toujours présente est conservée au rafraîchissement"
+        );
+
+        // Mais un adaptateur disparu de la liste est oublié (retour à « auto »)
+        // plutôt que de pointer un appareil débranché.
+        s.set_devices(vec!["Adapter C".into()]);
+        assert_eq!(
+            s.selected_device, None,
+            "une sélection absente de la nouvelle liste est oubliée"
+        );
+    }
+
+    #[test]
+    fn begin_enumerate_marks_running_without_touching_log() {
+        // L'énumération passe « en cours » (pour que drain retienne le récepteur
+        // jusqu'au Done) mais ne vide ni n'écrit le journal : ce n'est pas un
+        // diagnostic.
+        let mut s = AppState::new(Lang::En, Backend::J2534);
+        s.push("ligne existante".into());
+        assert!(s.begin_enumerate(), "hors opération, l'énumération démarre");
+        assert!(s.running);
+        assert_eq!(s.log, vec!["ligne existante"], "le journal est intact");
+
+        // Défense en profondeur : refusée si une opération tourne déjà.
+        let mut busy = AppState::new(Lang::En, Backend::J2534);
+        busy.begin(Action::Scan);
+        assert!(
+            !busy.begin_enumerate(),
+            "une énumération ne se superpose pas à un job en cours"
+        );
+    }
+
+    #[test]
+    fn drain_routes_devices_to_state_not_log() {
+        // Un message Devices met à jour la liste d'adaptateurs et n'ajoute aucune
+        // ligne au journal (parité avec les signaux de connexion).
+        let mut s = AppState::new(Lang::En, Backend::J2534);
+        assert!(s.begin_enumerate());
+        let (tx, rx) = mpsc::channel();
+        tx.send(WorkerMsg::Devices(vec!["Tool X".into()])).unwrap();
+        tx.send(WorkerMsg::Done).unwrap();
+
+        let release = s.drain(&rx);
+        assert_eq!(s.available_devices, vec!["Tool X"]);
+        assert!(
+            s.log.is_empty(),
+            "un résultat d'énumération n'écrit pas de ligne"
+        );
+        assert!(!s.running, "Done termine l'énumération");
+        assert!(release);
     }
 
     #[test]

@@ -24,9 +24,10 @@ use sk_obd::{addr, CurrentData, DtcList, ObdClient, PidValue};
 use sk_session::inventory::{self, ModuleId, ModuleInfo};
 use sk_session::{bring_up, identify, read_dtcs, scan, ScanReport};
 use sk_transport::{Bus, CanLink, IsoTpChannel, MockLink};
-// Le binding réel du boîtier n'existe que sous Windows (DLL PassThru 32/64 bits).
+// Le binding réel du boîtier et l'énumération par le registre n'existent que
+// sous Windows (DLL PassThru 32/64 bits ; `enumerate_installed` lit le registre).
 #[cfg(windows)]
-use sk_transport::{DllPassThru, J2534Link};
+use sk_transport::{enumerate_installed, DllPassThru, J2534Link};
 use sk_write::{backup_and_clear, ClearStatus};
 use std::error::Error;
 use std::path::Path;
@@ -303,10 +304,10 @@ fn join_hex(bytes: &[u8]) -> String {
 /// KO) : dans ce cas le thread **ne panique pas**, il pousse une ligne d'erreur
 /// lisible puis un [`WorkerMsg::Done`] sans exécuter le job. Le simulateur, lui,
 /// ne peut pas échouer à s'ouvrir.
-pub fn spawn(job: Job, backend: Backend, tx: Sender<WorkerMsg>) {
+pub fn spawn(job: Job, backend: Backend, selected: Option<String>, tx: Sender<WorkerMsg>) {
     std::thread::spawn(move || {
         let mut sink = GuiSink::new(tx);
-        match open_link(backend, &mut sink) {
+        match open_link(backend, selected.as_deref(), &mut sink) {
             // `&mut *link` : réemprunt du contenu de la boîte en `&mut dyn CanLink`.
             Some(mut link) => run_job(job, &mut *link, &mut sink),
             // Échec d'ouverture déjà rapporté par `open_link` : on ne lance pas
@@ -321,21 +322,26 @@ pub fn spawn(job: Job, backend: Backend, tx: Sender<WorkerMsg>) {
 
 /// Construit le lien du backend demandé. Rend `None` (après avoir poussé une
 /// ligne d'erreur via `sink`) si l'ouverture échoue ; le simulateur réussit
-/// toujours.
-fn open_link(backend: Backend, sink: &mut GuiSink) -> Option<Box<dyn CanLink>> {
+/// toujours. `selected` est l'adaptateur J2534 choisi par l'utilisateur
+/// (`None` = le premier détecté) ; ignoré par le simulateur.
+fn open_link(
+    backend: Backend,
+    selected: Option<&str>,
+    sink: &mut GuiSink,
+) -> Option<Box<dyn CanLink>> {
     match backend {
         Backend::Mock => Some(Box::new(MockLink::saab_93())),
-        Backend::J2534 => open_j2534(sink),
+        Backend::J2534 => open_j2534(selected, sink),
     }
 }
 
-/// Ouvre le premier boîtier J2534 déclaré au registre (`DllPassThru` +
-/// `J2534Link`). En cas d'échec (aucun appareil, DLL introuvable ou qui refuse
-/// de se charger), pousse [`Msg::LinkOpenError`] et rend `None` — jamais de
-/// panique.
+/// Ouvre le boîtier J2534 `selected` déclaré au registre (ou le premier si
+/// `None`), via `DllPassThru` + `J2534Link`. En cas d'échec (aucun appareil, DLL
+/// introuvable ou qui refuse de se charger), pousse [`Msg::LinkOpenError`] et
+/// rend `None` — jamais de panique.
 #[cfg(windows)]
-fn open_j2534(sink: &mut GuiSink) -> Option<Box<dyn CanLink>> {
-    match DllPassThru::from_registry(None) {
+fn open_j2534(selected: Option<&str>, sink: &mut GuiSink) -> Option<Box<dyn CanLink>> {
+    match DllPassThru::from_registry(selected) {
         Ok(pt) => {
             // Ouverture réussie : l'UI peut afficher « connecté ».
             sink.link_opened();
@@ -351,12 +357,52 @@ fn open_j2534(sink: &mut GuiSink) -> Option<Box<dyn CanLink>> {
 }
 
 /// Hors Windows, le binding réel n'existe pas (DLL PassThru) : on le signale par
-/// une ligne lisible et on ne lance pas le job, sans panique.
+/// une ligne lisible et on ne lance pas le job, sans panique. `selected` est
+/// sans objet (aucun boîtier n'est ouvrable ici).
 #[cfg(not(windows))]
-fn open_j2534(sink: &mut GuiSink) -> Option<Box<dyn CanLink>> {
+fn open_j2534(_selected: Option<&str>, sink: &mut GuiSink) -> Option<Box<dyn CanLink>> {
     sink.push_msg(Msg::LinkWindowsRequired);
     sink.link_failed();
     None
+}
+
+// ----------------------------------------------------------------------------
+// Énumération des adaptateurs J2534 (lecture du registre, sans câble)
+// ----------------------------------------------------------------------------
+
+/// Énumère les adaptateurs J2534 sur un **thread de fond** (la lecture du
+/// registre ne doit pas figer la fenêtre), pousse le résultat via
+/// [`WorkerMsg::Devices`] puis clôt par [`WorkerMsg::Done`]. Ne panique jamais :
+/// une erreur d'énumération donne une ligne lisible et une liste vide ; hors
+/// Windows, la liste est vide sans erreur (comportement dégradé propre).
+pub fn spawn_enumerate(tx: Sender<WorkerMsg>) {
+    std::thread::spawn(move || {
+        let mut sink = GuiSink::new(tx);
+        let names = enumerate_device_names(&mut sink);
+        sink.send_devices(names);
+        let _ = sink.tx.send(WorkerMsg::Done);
+    });
+}
+
+/// Noms lisibles des adaptateurs J2534 déclarés au registre. Une erreur de
+/// lecture pousse [`Msg::DeviceEnumError`] et rend une liste vide (pas de
+/// panique). Un registre vide rend naturellement une liste vide.
+#[cfg(windows)]
+fn enumerate_device_names(sink: &mut GuiSink) -> Vec<String> {
+    match enumerate_installed() {
+        Ok(devices) => devices.into_iter().map(|d| d.name).collect(),
+        Err(e) => {
+            sink.push_msg(Msg::DeviceEnumError { e: e.to_string() });
+            Vec::new()
+        }
+    }
+}
+
+/// Hors Windows, l'énumération par le registre n'existe pas : liste vide, sans
+/// erreur ni ligne (le sélecteur affichera « aucun adaptateur détecté »).
+#[cfg(not(windows))]
+fn enumerate_device_names(_sink: &mut GuiSink) -> Vec<String> {
+    Vec::new()
 }
 
 // ----------------------------------------------------------------------------
@@ -388,9 +434,10 @@ mod tests {
             match msg {
                 WorkerMsg::Line(l) => lines.push(l),
                 WorkerMsg::Done => done = true,
-                // run_job (backend simulé) n'émet pas de signal d'ouverture de
-                // boîtier : ceux-ci viennent d'open_j2534, hors de ce chemin.
-                WorkerMsg::LinkOpened | WorkerMsg::LinkOpenFailed => {}
+                // run_job (backend simulé) n'émet ni signal d'ouverture de
+                // boîtier (ceux-ci viennent d'open_j2534) ni liste d'adaptateurs
+                // (celle-ci vient de spawn_enumerate) : hors de ce chemin.
+                WorkerMsg::LinkOpened | WorkerMsg::LinkOpenFailed | WorkerMsg::Devices(_) => {}
             }
         }
         assert!(done, "run_job doit se terminer par Done");
@@ -405,7 +452,8 @@ mod tests {
         // (pas de matériel, et son binding est derrière `#[cfg(windows)]`).
         let (tx, rx) = mpsc::channel();
         let mut sink = GuiSink::new(tx);
-        let mut link = open_link(Backend::Mock, &mut sink).expect("le simulateur s'ouvre toujours");
+        let mut link =
+            open_link(Backend::Mock, None, &mut sink).expect("le simulateur s'ouvre toujours");
         run_job(Job::Scan, &mut *link, &mut sink);
         drop(sink);
 
@@ -415,7 +463,7 @@ mod tests {
             match msg {
                 WorkerMsg::Line(_) => lines += 1,
                 WorkerMsg::Done => done = true,
-                WorkerMsg::LinkOpened | WorkerMsg::LinkOpenFailed => {}
+                WorkerMsg::LinkOpened | WorkerMsg::LinkOpenFailed | WorkerMsg::Devices(_) => {}
             }
         }
         assert!(done, "le job doit se terminer par Done");
@@ -592,6 +640,38 @@ mod tests {
         if !existed_before {
             let _ = std::fs::remove_dir_all(backups);
         }
+    }
+
+    #[test]
+    fn spawn_enumerate_reports_a_device_list_then_done() {
+        // L'énumération tourne sur son thread, pousse exactement une liste
+        // d'adaptateurs (`Devices`) puis termine par `Done`, sans panique. Le
+        // contenu dépend de l'hôte (registre vide en phase 0 → liste vide ; hors
+        // Windows → vide) : on vérifie la forme du protocole, pas la longueur.
+        let (tx, rx) = mpsc::channel();
+        spawn_enumerate(tx);
+
+        let mut devices: Option<Vec<String>> = None;
+        let mut done = false;
+        // Le thread vit tant que `tx` existe ; on draine en bloquant sur recv
+        // jusqu'au `Done`, qui est toujours le dernier message.
+        while let Ok(msg) = rx.recv() {
+            match msg {
+                WorkerMsg::Devices(d) => devices = Some(d),
+                WorkerMsg::Done => {
+                    done = true;
+                    break;
+                }
+                // Une erreur d'énumération (Windows) peut pousser une ligne
+                // avant la liste ; non fatale, on l'ignore ici.
+                WorkerMsg::Line(_) | WorkerMsg::LinkOpened | WorkerMsg::LinkOpenFailed => {}
+            }
+        }
+        assert!(
+            devices.is_some(),
+            "l'énumération doit pousser une liste d'adaptateurs (même vide)"
+        );
+        assert!(done, "l'énumération doit se terminer par Done");
     }
 
     #[test]

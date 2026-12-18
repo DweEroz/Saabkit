@@ -174,7 +174,7 @@ pub struct J2534Device {
 /// Choisit un appareil dans `candidates`.
 ///
 /// - Si `preferred` est fourni et qu'un appareil porte ce `name` (comparaison
-///   exacte), il est choisi.
+///   insensible à la casse, comme la sélection de module du CLI), il est choisi.
 /// - Sinon, le **premier** de la liste.
 /// - Liste vide → [`Error::Backend`] (« aucun appareil J2534 installé »).
 ///
@@ -189,7 +189,10 @@ pub fn select_device<'a>(
         ));
     }
     if let Some(want) = preferred {
-        if let Some(dev) = candidates.iter().find(|d| d.name == want) {
+        if let Some(dev) = candidates
+            .iter()
+            .find(|d| d.name.eq_ignore_ascii_case(want))
+        {
             return Ok(dev);
         }
         return Err(Error::Backend(format!(
@@ -826,6 +829,11 @@ mod tests {
         ];
         assert_eq!(
             select_device(&devs, Some("Beta")).unwrap().function_library,
+            "beta.dll"
+        );
+        // Insensible à la casse (ergonomie, comme find_module du CLI).
+        assert_eq!(
+            select_device(&devs, Some("beta")).unwrap().function_library,
             "beta.dll"
         );
     }
