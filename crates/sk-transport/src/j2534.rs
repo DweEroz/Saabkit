@@ -83,6 +83,18 @@ pub const SW_CAN_HV_TX: u32 = 0x400;
 /// Chipsoft (valeur provisoire, non prouvée câble en main).
 const WRITE_TIMEOUT: Duration = Duration::from_millis(100);
 
+/// Plafond d'itérations du drain de FIFO dans [`J2534Link::flush_rx`].
+///
+/// `PassThruReadMsgs` borne en général le nombre de trames rendues par appel ;
+/// vider un FIFO plein peut donc demander plusieurs lots. 64 lots couvrent très
+/// largement la profondeur d'un FIFO J2534 typique (quelques centaines de
+/// trames pour des lots de l'ordre de la dizaine) tout en bornant le travail :
+/// au plafond on s'arrête en best-effort, pour ne pas boucler indéfiniment si un
+/// bus actif réalimente le FIFO en continu. Valeur d'ingénierie, pas une mesure
+/// matérielle. TODO(verify-on-car) : profondeur réelle du FIFO et taille de lot
+/// du firmware Chipsoft (ajuster si besoin, non prouvé câble en main).
+const FLUSH_DRAIN_MAX_BATCHES: usize = 64;
+
 // ----------------------------------------------------------------------------
 // Message PassThru et conversions pures
 // ----------------------------------------------------------------------------
@@ -322,7 +334,16 @@ impl<P: PassThru> CanLink for J2534Link<P> {
         // identifiants/filtres fins éventuels sont TODO(verify-on-car).
         let mask = PassThruMsg::new(protocol_id, 0, vec![0x00, 0x00, 0x00, 0x00]);
         let pattern = PassThruMsg::new(protocol_id, 0, vec![0x00, 0x00, 0x00, 0x00]);
-        self.pt.start_pass_filter(channel, &mask, &pattern)?;
+        // Si le filtre échoue, le canal est déjà connecté mais pas encore
+        // enregistré dans `self.channels` : `Drop` (qui n'itère que
+        // `self.channels`) ne le déconnecterait jamais → fuite de canal. On le
+        // déconnecte ici en best-effort (`let _ =` : on ne masque pas l'erreur
+        // d'origine du filtre, qu'on propage) avant de sortir. Le cas où
+        // `connect` lui-même échoue est hors périmètre (aucun canal à rendre).
+        if let Err(e) = self.pt.start_pass_filter(channel, &mask, &pattern) {
+            let _ = self.pt.disconnect(channel);
+            return Err(e);
+        }
 
         self.channels.insert(bus, channel);
         Ok(())
@@ -339,7 +360,18 @@ impl<P: PassThru> CanLink for J2534Link<P> {
         // firmware Chipsoft n'est pas prouvée (TODO(verify-on-car), §5).
         let tx_flags = 0;
         let msg = can_frame_to_msg(frame, protocol_id, tx_flags)?;
-        self.pt.write_msgs(channel, &[msg], WRITE_TIMEOUT)?;
+        // On n'émet qu'UNE trame : `n` vaut donc 0 ou 1. `write_msgs` renvoyant
+        // `Ok(0)` signifie « rien émis/confirmé dans `WRITE_TIMEOUT` » : le
+        // boîtier n'a pas confirmé l'émission, on le remonte en [`Error::Backend`]
+        // (et non `Ok(())`, qui laisserait croire la trame partie, ni
+        // [`Error::Timeout`] que `recv` réserve à une absence de réception). Tout
+        // `n != 1` est anormal pour un seul message et doit remonter.
+        let n = self.pt.write_msgs(channel, &[msg], WRITE_TIMEOUT)?;
+        if n != 1 {
+            return Err(Error::Backend(format!(
+                "write_msgs confirmed {n}/1 frame within WRITE_TIMEOUT"
+            )));
+        }
         Ok(())
     }
 
@@ -376,11 +408,28 @@ impl<P: PassThru> CanLink for J2534Link<P> {
         // sans cela, une trame orpheline encore dans le FIFO ressortirait au
         // prochain `read_msgs`. Lecture non bloquante (délai nul), résultat
         // ignoré. N'est exécutée que si le canal du bus est ouvert.
+        //
+        // Boucle de drain : un seul `read_msgs` peut ne remonter qu'un lot
+        // partiel du FIFO (le pilote borne souvent le nombre de trames par
+        // appel) ; on relit tant qu'un lot NON vide revient. Plafond
+        // `FLUSH_DRAIN_MAX_BATCHES` pour ne pas boucler indéfiniment si un bus
+        // actif (p. ex. le trafic périodique GMLAN) réalimente le FIFO plus vite
+        // qu'on ne le vide : au plafond on s'arrête en best-effort (une purge
+        // parfaite d'un bus vivant est de toute façon impossible). Une erreur de
+        // `read_msgs` stoppe aussi la boucle : `flush_rx` renvoie `()` et
+        // n'escalade pas.
         // TODO(verify-on-car) : sémantique exacte d'un `PassThruReadMsgs` à
         // délai nul sur le firmware Chipsoft (retour immédiat attendu, non
         // prouvé câble en main).
         if let Some(&channel) = self.channels.get(&bus) {
-            let _ = self.pt.read_msgs(channel, Duration::from_millis(0));
+            for _ in 0..FLUSH_DRAIN_MAX_BATCHES {
+                match self.pt.read_msgs(channel, Duration::from_millis(0)) {
+                    // Lot non vide : on continue de drainer.
+                    Ok(batch) if !batch.is_empty() => {}
+                    // FIFO vidé (lot vide) ou erreur : on s'arrête (best-effort).
+                    _ => break,
+                }
+            }
         }
     }
 }
@@ -435,6 +484,18 @@ mod tests {
         /// Files de lecture par canal.
         rx: HashMap<u32, VecDeque<PassThruMsg>>,
         loopback: bool,
+        /// Si `Some(n)`, `read_msgs` ne rend qu'au plus `n` trames par appel
+        /// (comme un pilote J2534 qui borne la taille de lot) ; `None` = tout le
+        /// contenu de la file d'un coup. Sert à éprouver le drain multi-lots de
+        /// `flush_rx`.
+        rx_batch_cap: Option<usize>,
+        /// Si vrai, `write_msgs` ne confirme AUCUNE trame (renvoie `Ok(0)`),
+        /// comme un boîtier qui n'a rien émis dans le délai. Sert à éprouver la
+        /// vérification du compte d'émission dans `send`.
+        write_reports_zero: bool,
+        /// Si vrai, `start_pass_filter` échoue : sert à éprouver que `open`
+        /// déconnecte le canal déjà connecté (pas de fuite).
+        fail_filter: bool,
         /// Compteurs de fermeture, partageables pour inspection après `Drop`.
         spy: DropSpy,
     }
@@ -449,6 +510,9 @@ mod tests {
                 writes: Vec::new(),
                 rx: HashMap::new(),
                 loopback: false,
+                rx_batch_cap: None,
+                write_reports_zero: false,
+                fail_filter: false,
                 spy: DropSpy::default(),
             }
         }
@@ -456,6 +520,30 @@ mod tests {
         fn with_loopback() -> Self {
             Self {
                 loopback: true,
+                ..Self::new()
+            }
+        }
+
+        /// Backend qui borne chaque `read_msgs` à `cap` trames.
+        fn with_rx_batch_cap(cap: usize) -> Self {
+            Self {
+                rx_batch_cap: Some(cap),
+                ..Self::new()
+            }
+        }
+
+        /// Backend dont `write_msgs` ne confirme aucune émission (`Ok(0)`).
+        fn with_write_reports_zero() -> Self {
+            Self {
+                write_reports_zero: true,
+                ..Self::new()
+            }
+        }
+
+        /// Backend dont `start_pass_filter` échoue.
+        fn with_failing_filter() -> Self {
+            Self {
+                fail_filter: true,
                 ..Self::new()
             }
         }
@@ -496,6 +584,9 @@ mod tests {
             mask: &PassThruMsg,
             pattern: &PassThruMsg,
         ) -> Result<u32> {
+            if self.fail_filter {
+                return Err(Error::Backend("filter rejected".into()));
+            }
             self.filters.push((channel, mask.clone(), pattern.clone()));
             Ok(self.filters.len() as u32 - 1)
         }
@@ -512,15 +603,26 @@ mod tests {
                     self.rx.entry(channel).or_default().push_back(m.clone());
                 }
             }
+            if self.write_reports_zero {
+                // Rien confirmé dans le délai : le boîtier n'a pas émis.
+                return Ok(0);
+            }
             Ok(msgs.len())
         }
 
         fn read_msgs(&mut self, channel: u32, _timeout: Duration) -> Result<Vec<PassThruMsg>> {
+            let cap = self.rx_batch_cap;
             let q = self.rx.entry(channel).or_default();
             if q.is_empty() {
                 return Ok(Vec::new());
             }
-            Ok(q.drain(..).collect())
+            // Avec un plafond de lot, on ne rend qu'au plus `n` trames par appel
+            // (le reste attend le prochain `read_msgs`), comme un pilote J2534.
+            let take = match cap {
+                Some(n) => n.min(q.len()),
+                None => q.len(),
+            };
+            Ok(q.drain(..take).collect())
         }
 
         fn disconnect(&mut self, _channel: u32) -> Result<()> {
@@ -666,6 +768,55 @@ mod tests {
         link.open(Bus::P).unwrap();
         let err = link.recv(Bus::P, Duration::from_millis(1)).unwrap_err();
         assert!(matches!(err, Error::Timeout));
+    }
+
+    #[test]
+    fn send_errors_when_write_confirms_nothing() {
+        // `write_msgs` renvoie Ok(0) (rien émis dans le délai) : send doit le
+        // remonter en Error::Backend, pas en Ok(()).
+        let mut link = J2534Link::new(FakePassThru::with_write_reports_zero());
+        link.open(Bus::P).unwrap();
+        let frame = CanFrame {
+            bus: Bus::P,
+            id: 0x7E0,
+            data: vec![0x02, 0x3E, 0x00],
+        };
+        assert!(matches!(link.send(&frame), Err(Error::Backend(_))));
+    }
+
+    #[test]
+    fn send_ok_when_write_confirms_the_frame() {
+        // Écriture normale (compte = 1) → Ok(()).
+        let mut link = J2534Link::new(FakePassThru::new());
+        link.open(Bus::P).unwrap();
+        let frame = CanFrame {
+            bus: Bus::P,
+            id: 0x7E0,
+            data: vec![0x02, 0x3E, 0x00],
+        };
+        assert!(link.send(&frame).is_ok());
+    }
+
+    // ---- Échec du filtre à l'ouverture : pas de fuite de canal ----
+
+    #[test]
+    fn open_disconnects_channel_when_filter_fails() {
+        // start_pass_filter échoue : le canal a été connecté mais ne sera jamais
+        // enregistré. open doit le déconnecter avant de propager l'erreur, sinon
+        // Drop (qui n'itère que les canaux enregistrés) le laisserait fuir.
+        let pt = FakePassThru::with_failing_filter();
+        let spy = pt.spy();
+        let mut link = J2534Link::new(pt);
+        assert!(link.open(Bus::P).is_err());
+        // Le canal fraîchement connecté a bien été déconnecté (best-effort).
+        assert_eq!(spy.disconnects.get(), 1);
+        // Rien n'est enregistré : Drop ne redéconnectera pas ce canal.
+        assert!(link.channels.is_empty());
+        // Après Drop : pas de double-déconnexion (toujours 1), et l'appareil
+        // ouvert par open() est fermé une seule fois.
+        drop(link);
+        assert_eq!(spy.disconnects.get(), 1);
+        assert_eq!(spy.closes.get(), 1);
     }
 
     // ---- Bus non ouvert ----
@@ -814,6 +965,37 @@ mod tests {
 
         link.flush_rx(Bus::P);
 
+        assert!(matches!(
+            link.recv(Bus::P, Duration::from_millis(1)),
+            Err(Error::Timeout)
+        ));
+    }
+
+    #[test]
+    fn flush_rx_drains_fifo_across_multiple_batches() {
+        // Le pilote ne rend que 16 trames par `read_msgs` alors que 17 sont en
+        // file : un seul appel en laisserait une orpheline. flush_rx doit
+        // boucler jusqu'à vider le FIFO ; le recv suivant doit expirer.
+        let mut link = J2534Link::new(FakePassThru::with_rx_batch_cap(16));
+        link.open(Bus::P).unwrap();
+        let channel = link.channels[&Bus::P];
+        for i in 0..17u8 {
+            let msg = can_frame_to_msg(
+                &CanFrame {
+                    bus: Bus::P,
+                    id: 0x7E8,
+                    data: vec![i],
+                },
+                CAN,
+                0,
+            )
+            .unwrap();
+            link.pt.inject(channel, msg);
+        }
+
+        link.flush_rx(Bus::P);
+
+        // FIFO entièrement drainé malgré le plafond de lot → plus rien à lire.
         assert!(matches!(
             link.recv(Bus::P, Duration::from_millis(1)),
             Err(Error::Timeout)
